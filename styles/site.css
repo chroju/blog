@@ -13,7 +13,7 @@
   --text: #26292e;
   --text-muted: #5d636b;
   --accent: #38669a;
-  --border: #e5e2dc;
+  --border: #c2bcb1;
   --shadow: rgba(30, 30, 30, 0.08);
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
     "BIZ UDGothic", monospace;
@@ -27,7 +27,7 @@
   --text: #d6dade;
   --text-muted: #99a1ac;
   --accent: #82aede;
-  --border: #33383f;
+  --border: #575e68;
   --shadow: rgba(0, 0, 0, 0.4);
 }
 
@@ -38,7 +38,7 @@
     --text: #d6dade;
     --text-muted: #99a1ac;
     --accent: #82aede;
-    --border: #33383f;
+    --border: #575e68;
     --shadow: rgba(0, 0, 0, 0.4);
   }
 }
@@ -279,9 +279,9 @@ h4 {
 
 h2,
 .page-title {
-  font-size: 1.6rem;
+  font-size: 1.5rem;
   font-weight: 800;
-  margin: 4rem 0 1rem;
+  margin: 4.5rem 0 1rem;
   padding-bottom: 0.4rem;
   border-bottom: 1px solid var(--border);
 }
@@ -299,7 +299,13 @@ main h2:not(.post-body *),
 h3 {
   font-size: 1.2rem;
   font-weight: 700;
-  margin: 2.5rem 0 0.75rem;
+  margin: 3rem 0 0.75rem;
+}
+
+/* 見出し直後の要素は見出しに寄せる（段落間の余白と相殺させない）。
+ * セクション間は広く・見出しと本文は近く、で区切りを明確にする */
+:where(h2, h3, h4) + * {
+  margin-top: 0;
 }
 
 /* 見出しアンカー: Markdown準拠の ## / ### を左マージンにぶら下げ、hover時のみ表示 */
@@ -348,22 +354,23 @@ main ol {
 }
 
 p {
-  margin: 1.75rem 0;
+  margin: 1.5rem 0;
 }
 
 main ul,
 main ol {
-  margin: 1.75rem 0;
+  margin: 1.5rem 0;
   padding-inline-start: 1.75rem;
 }
 
+/* リスト項目同士は段落より詰め、ひとかたまりとして読ませる */
 main li {
-  margin: 0.5rem 0;
+  margin: 0.2rem 0;
 }
 
 main li > ul,
 main li > ol {
-  margin: 0.5rem 0;
+  margin: 0.2rem 0;
 }
 
 dt {
@@ -573,10 +580,10 @@ section[data-footnotes] h2 {
 /* ---------- post page ---------- */
 
 .post-title {
-  font-size: 1.75rem;
+  font-size: 1.9rem;
   font-weight: 800;
-  margin: 0 0 0.5rem;
-  line-height: 1.5;
+  margin: 0.5rem 0 1rem;
+  line-height: 1.4;
 }
 
 /* 記事フッター: 左にパンくず、右にアクション行を1本のバーとして並べる */
@@ -739,7 +746,7 @@ section[data-footnotes] h2 {
   font-size: 0.85rem;
   line-height: 1.6;
   color: var(--text-muted);
-  margin: 0 0 2rem;
+  margin: 0 0 2.75rem;
 }
 
 .post-frontmatter .fm-delim,
@@ -840,15 +847,18 @@ article p img {
   align-items: baseline;
   justify-content: space-between;
   gap: 1.25rem;
-  padding-block: 0.55rem;
+  padding-block: 0.4rem;
 }
 
-/* 年マーカーはコメント記法（# 2026）で */
+/* 年マーカーはコメント記法（# 2026）で。記事タイトルより大きく太くし、
+ * 年の区切りを一覧の中で最上位の区切りとして見せる */
 .post-year {
   color: var(--accent);
-  font-size: 1rem;
+  font-size: 1.35rem;
+  font-weight: 700;
   font-family: var(--font-mono);
-  margin: 2.25rem 0 0.5rem;
+  letter-spacing: -0.02em;
+  margin: 3.25rem 0 0.6rem;
 }
 
 .post-year::before {
@@ -1279,12 +1289,12 @@ main .home-recent h2 {
   }
 
   h2 {
-    font-size: 1.35rem;
-    margin-top: 3rem;
+    font-size: 1.3rem;
+    margin-top: 3.5rem;
   }
 
   .post-title {
-    font-size: 1.4rem;
+    font-size: 1.55rem;
   }
 
   /* コードブロックは画面幅いっぱいに広げる（JSラップ有無の両対応） */
