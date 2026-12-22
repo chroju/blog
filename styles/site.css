@@ -13,7 +13,7 @@
   --text: #26292e;
   --text-muted: #5d636b;
   --accent: #38669a;
-  --border: #e5e2dc;
+  --border: #c2bcb1;
   --shadow: rgba(30, 30, 30, 0.08);
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
     "BIZ UDGothic", monospace;
@@ -27,7 +27,7 @@
   --text: #d6dade;
   --text-muted: #99a1ac;
   --accent: #82aede;
-  --border: #33383f;
+  --border: #575e68;
   --shadow: rgba(0, 0, 0, 0.4);
 }
 
@@ -38,7 +38,7 @@
     --text: #d6dade;
     --text-muted: #99a1ac;
     --accent: #82aede;
-    --border: #33383f;
+    --border: #575e68;
     --shadow: rgba(0, 0, 0, 0.4);
   }
 }
