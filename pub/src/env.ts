@@ -7,6 +7,8 @@ export interface Env extends Cloudflare.Env {
   PUB_TOKENS?: string
   BLUESKY_IDENTIFIER?: string
   BLUESKY_APP_PASSWORD?: string
+  /** セッションを作るサービス。省略すると "https://bsky.social" */
+  BLUESKY_SERVICE?: string
   /** 例 "https://pleroma.example"（末尾スラッシュなし） */
   PLEROMA_BASE_URL?: string
   PLEROMA_ACCESS_TOKEN?: string
