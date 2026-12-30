@@ -3,14 +3,16 @@ import { getPost, listPosts } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
 import { POST_TYPES, type Post, type PostType, citeOf, isPostType, postUrl } from '../types.ts'
-import { type Related, authorCard, entryBody, loadRelated, ownMediaId } from './entry.ts'
-import { renderFeed } from './feed.ts'
+import { MAX_LIST_CONTENT, type Related, authorCard, entryBody, loadRelated, ownMediaId } from './entry.ts'
+import { MAX_FEED_CONTENT, renderFeed } from './feed.ts'
 import { DESCRIPTION, SITE_TITLE, feedPath, listPath, listTitle, pageTitle } from './meta.ts'
 import { feedResponse, htmlResponse } from './response.ts'
 import { STYLE } from './style.ts'
 import { TYPE_LABELS, excerpt, japanTime, labelOf, photosOf, safeUrl, sourceOf, titleOf } from './text.ts'
 
 const PAGE_SIZE = 50
+/** 表示の上限を超えたことと、切る位置の前後が分かるよう、上限より多めに読み込む文字数 */
+const LOOKAHEAD = 200
 
 /** 公開ページ（一覧、個別、RSS）と、`/pub*` のほかのパスの 404 を返す。GET だけが届く。 */
 export async function handlePublicPage(request: Request, env: Env): Promise<Response> {
@@ -19,7 +21,7 @@ export async function handlePublicPage(request: Request, env: Env): Promise<Resp
     const type = url.searchParams.get('type') ?? undefined
     if (type !== undefined && !isPostType(type)) return errorPage(request, env, 404)
     if (url.pathname === '/pub/feed.xml') {
-      return feedResponse(request, renderFeed(await listPosts(env.DB, { ...(type && { type }), limit: PAGE_SIZE }), type, env))
+      return feedResponse(request, renderFeed(await listPosts(env.DB, { ...(type && { type }), limit: PAGE_SIZE, contentLimit: MAX_FEED_CONTENT + LOOKAHEAD }), type, env))
     }
     return listPage(request, env, type, url.searchParams.get('before') ?? undefined)
   }
@@ -34,7 +36,7 @@ export async function handlePublicPage(request: Request, env: Env): Promise<Resp
 async function listPage(request: Request, env: Env, type: PostType | undefined, before: string | undefined): Promise<Response> {
   if (before !== undefined && !(isTid(before) && (await getPost(env.DB, before)))) return errorPage(request, env, 404)
   // 1件多く引いて、続きがあるかを調べる
-  const found = await listPosts(env.DB, { ...(type && { type }), ...(before && { before }), limit: PAGE_SIZE + 1 })
+  const found = await listPosts(env.DB, { ...(type && { type }), ...(before && { before }), limit: PAGE_SIZE + 1, contentLimit: MAX_LIST_CONTENT + LOOKAHEAD })
   const posts = found.slice(0, PAGE_SIZE)
   const related = await loadRelated(env, posts)
   const more = found.length > PAGE_SIZE && posts.at(-1)!.id

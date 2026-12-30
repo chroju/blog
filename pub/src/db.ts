@@ -79,12 +79,23 @@ export interface ListPostsOptions {
   /** この投稿より前（一覧の順序で後ろ）のものを返す。削除済みの投稿も目印に使える */
   before?: string
   limit: number
+  /** 一覧のように本文を途中までしか使わない場合の、読み込む文字数。長い本文の転送と JSON の解析を省く */
+  contentLimit?: number
 }
 
 /** 公開中の投稿を新しい順に返す */
-export async function listPosts(db: D1Database, { type, before, limit }: ListPostsOptions): Promise<Post[]> {
+export async function listPosts(db: D1Database, { type, before, limit, contentLimit }: ListPostsOptions): Promise<Post[]> {
   const where = ['deleted_at IS NULL']
   const params: (string | number)[] = []
+  let columns = POST_COLUMNS
+  if (contentLimit !== undefined) {
+    const content = `json_extract(properties, '$.content[0]')`
+    columns = POST_COLUMNS.replace(
+      'properties',
+      `CASE WHEN length(${content}) > ? THEN json_set(properties, '$.content[0]', substr(${content}, 1, ?)) ELSE properties END AS properties`
+    )
+    params.push(contentLimit, contentLimit)
+  }
   if (type) {
     where.push('type = ?')
     params.push(type)
@@ -94,7 +105,7 @@ export async function listPosts(db: D1Database, { type, before, limit }: ListPos
     params.push(before)
   }
   const { results } = await db
-    .prepare(`SELECT ${POST_COLUMNS} FROM posts WHERE ${where.join(' AND ')} ORDER BY published_at DESC, id DESC LIMIT ?`)
+    .prepare(`SELECT ${columns} FROM posts WHERE ${where.join(' AND ')} ORDER BY published_at DESC, id DESC LIMIT ?`)
     .bind(...params, limit)
     .all<PostRow>()
   return results.map(toPost)

@@ -2,8 +2,11 @@ import { type Raw, html, raw } from '../../../src/templates/html.ts'
 import type { Env } from '../env.ts'
 import { cleanText } from '../text.ts'
 import { type Post, type PostType, citeOf, postUrl } from '../types.ts'
-import { labelOf, paragraphs, photosOf, safeUrl, sourceOf, titleOf } from './text.ts'
+import { labelOf, paragraphs, photosOf, safeUrl, sourceOf, titleOf, truncate } from './text.ts'
 import { DESCRIPTION, feedPath, listPath, listTitle } from './meta.ts'
+
+/** 1件に載せる本文の上限 */
+export const MAX_FEED_CONTENT = 2_000
 
 /** RSS 2.0。XML に含められない文字が1つでもあると全体が読めなくなるため、最後にまとめて除く */
 export function renderFeed(posts: Post[], type: PostType | undefined, env: Env): string {
@@ -28,19 +31,22 @@ function item(post: Post, env: Env): Raw {
 <guid isPermaLink="true">${url}</guid>
 <pubDate>${new Date(post.publishedAt).toUTCString()}</pubDate>
 ${post.properties.category?.map((category) => raw(html`<category>${category}</category>
-`))}<description>${description(post)}</description>
+`))}<description>${description(post, url)}</description>
 </item>
 `)
 }
 
 /** 本文、対象へのリンク、画像を並べた HTML。XML に埋め込むときに、もう一度エスケープされる */
-function description(post: Post): string {
-  const { content, name } = post.properties
+function description(post: Post, permalink: string): string {
+  const { name } = post.properties
+  const { text: content, truncated } = truncate(post.properties.content?.[0] ?? '', MAX_FEED_CONTENT)
   const cite = citeOf(post)?.properties
   const url = safeUrl(cite?.url?.[0])
   const target = url ? raw(html`<a href="${url}">${titleOf(post)}</a>`) : titleOf(post)
   const source = sourceOf(post)
-  return html`${cite && name && raw(html`<p>${name[0]}</p>`)}${content && paragraphs(content[0])}${
+  return html`${cite && name && raw(html`<p>${name[0]}</p>`)}${content && paragraphs(content)}${
+    truncated && raw(html`<p><a href="${permalink}">続きを読む</a></p>`)
+  }${
     cite && raw(html`<p>${target}${source && `（${source}）`}</p>`)
   }${photosOf(post).map((photo) => raw(html`<p><img src="${photo.url}" alt="${photo.alt}"></p>`))}`
 }

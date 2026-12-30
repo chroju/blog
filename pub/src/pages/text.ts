@@ -35,9 +35,36 @@ export function withoutScheme(url: string): string {
 export function excerpt(text: string, max: number): string {
   // 長い本文でも先頭だけを調べる
   const line = text.slice(0, max * 20).replace(/\s+/g, ' ').trim()
-  const graphemes = [...segmenter.segment(line)].slice(0, max)
-  const kept = graphemes.map((part) => part.segment).join('').toWellFormed()
+  let end = 0
+  let count = 0
+  // 区切りの計算は重いため、必要な数だけ進める
+  for (const part of segmenter.segment(line)) {
+    if (count++ === max) break
+    end = part.index + part.segment.length
+  }
+  const kept = line.slice(0, end).toWellFormed()
   return kept.length < line.length || text.length > max * 20 ? `${kept}…` : kept
+}
+
+/** linkify() が URL とみなす文字 */
+const URL_CHAR = /[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]/
+
+/**
+ * 一覧と RSS で表示する量を抑える。Workers の CPU 時間の上限に収めるため、段落やリンクに分ける前に切る。
+ * 書記素と URL の途中では切らず、切ったときは truncated を true にする。
+ */
+export function truncate(text: string, max: number): { text: string; truncated: boolean } {
+  const whole = text.trim()
+  if (whole.length <= max) return { text: whole, truncated: false }
+  const near = Math.max(0, max - 100)
+  let end = near + (segmenter.segment(whole.slice(near, max + 100)).containing(max - near)?.index ?? 0)
+  if (URL_CHAR.test(whole[end]!)) {
+    let start = end
+    while (start > 0 && URL_CHAR.test(whole[start - 1]!)) start--
+    const url = whole.slice(start, end + 'https://'.length).search(/https?:\/\//i)
+    if (url !== -1 && start + url < end) end = start + url
+  }
+  return { text: `${whole.slice(0, end).trimEnd().toWellFormed()}…`, truncated: true }
 }
 
 /** 投稿に付いた題。対象の題が取れていなければ、その URL を代わりに使う */

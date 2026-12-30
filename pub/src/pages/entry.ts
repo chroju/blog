@@ -4,7 +4,10 @@ import { type MediaRecord, getMedia, listDeliveriesBySource } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
 import { type Delivery, type Post, citeOf, mediaUrl } from '../types.ts'
-import { japanTime, paragraphs, photosOf, safeUrl, sourceOf, titleOf } from './text.ts'
+import { japanTime, paragraphs, photosOf, safeUrl, sourceOf, titleOf, truncate } from './text.ts'
+
+/** 一覧に表示する本文の上限 */
+export const MAX_LIST_CONTENT = 1_000
 
 /** ロゴのパスは simple-icons（CC0） */
 const ICONS: Record<string, { name: string; svg: Raw }> = {
@@ -54,7 +57,7 @@ export function ownMediaId(env: Env, url: string): string | undefined {
 /** 一覧の1件分の中身。個別ページでは見出しと日付の表し方だけが変わる */
 export function entryBody(post: Post, env: Env, related: Related, single = false): Raw {
   const { iso, date, time } = japanTime(post)
-  const content = post.properties.content?.[0]
+  const { text: content, truncated } = truncate(post.properties.content?.[0] ?? '', single ? Infinity : MAX_LIST_CONTENT)
   const ownName = citeOf(post) && post.properties.name?.[0]
   // 題のない投稿では、本文が題を兼ねる
   const contentClass = titleOf(post) ? 'e-content' : 'p-name e-content'
@@ -62,6 +65,7 @@ export function entryBody(post: Post, env: Env, related: Related, single = false
 ${photos(post, env, related, single)}
 ${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
 ${content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)}
+${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを読む</a></p>`)}
 <p class="pub-meta"><span>${sourceOf(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
 }
 

@@ -5,6 +5,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser'
 import { layout } from '../../src/templates/html.ts'
 import { type PostProperties, type PostType, POST_TYPES } from '../src/types.ts'
 import { newTid } from '../src/tid.ts'
+import { truncate } from '../src/pages/text.ts'
 import { idOf, mockNetwork, startPub } from './helper.ts'
 
 mockNetwork()
@@ -379,4 +380,49 @@ test('CSP のハッシュは、実際のインラインスクリプトとスタ�
   // 外部ファイルとして読むのは、許可した提供元だけ
   const sources = [...layout({ title: '', url: '', ogImage: '' }, '').matchAll(/<script[^>]* src="([^"]+)"/g)].map((m) => m[1]!)
   assert.ok(sources.every((src) => src.startsWith('/') || new URL(src).hostname.endsWith('.googletagmanager.com')), sources.join())
+})
+
+test('長い本文は、一覧と RSS では途中で切って続きへリンクし、個別ページでは全文を表示する', async () => {
+  const content = `${'あ'.repeat(1_500)}中${'い'.repeat(1_500)}終`
+  const url = await pub.created({ content: [content] })
+  const short = await pub.created({ content: ['う'.repeat(1_000)] })
+  const path = new URL(url).pathname
+
+  const [plain, long] = entries((await get('/pub')).body) as [string, string]
+  assert.match(plain, new RegExp(`<p>う{1000}</p>`))
+  assert.doesNotMatch(plain, /続きを読む/)
+  assert.match(long, new RegExp(`<p>あ{1000}…</p></div>\\s*<p class="pub-meta"><a href="${path}">続きを読む</a></p>`))
+
+  const items = new XMLParser().parse((await get('/pub/feed.xml')).body).rss.channel.item
+  assert.doesNotMatch(items[0].description, /続きを読む/)
+  const decoded = items[1].description.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"')
+  assert.match(decoded, new RegExp(`<p>あ{1500}中い{499}…</p><p><a href="${url}">続きを読む</a></p>`))
+
+  const single = await page(url)
+  assert.ok(single.includes(`<p>${content}</p>`))
+  assert.doesNotMatch(single, /続きを読む/)
+  assert.ok((await page(short)).includes('う'.repeat(1_000)))
+  // 表示を切っても、API は全文を返す
+  assert.deepEqual((await pub.source(url)).content, [content])
+})
+
+test('50件すべてが上限の長さでも、一覧と RSS の大きさは抑えられる', async () => {
+  for (let i = 0; i < 50; i++) await insert('note', { content: ['長'.repeat(50_000)] })
+  assert.equal(count((await get('/pub')).body, /長/g), 50 * 1_000)
+  // RSS では題にも40文字を使う
+  assert.equal(count((await get('/pub/feed.xml')).body, /長/g), 50 * (2_000 + 40))
+})
+
+test('切る位置は、文字と URL の途中を避ける', () => {
+  const at = (text: string, max: number) => truncate(text, max).text
+  assert.deepEqual(truncate('  12345 ', 5), { text: '12345', truncated: false })
+  assert.deepEqual(truncate('123456', 5), { text: '12345…', truncated: true })
+  assert.equal(at('123😀5', 4), '123…')
+  assert.equal(at(`1${'👨‍👩‍👧'}2`, 5), '1…')
+  const url = 'https://example.com/path'
+  for (let max = 3; max < 3 + url.length; max++) assert.equal(at(`見て ${url} 続き`, max), '見て…', String(max))
+  assert.equal(at(`見て ${url} 続き`, 3 + url.length), `見て ${url}…`)
+  assert.equal(at(`${url}/${'a'.repeat(50)}`, 40), '…')
+  assert.equal(at('word word word', 7), 'word wo…')
+  assert.ok(at('😀'.repeat(1_000), 999).isWellFormed())
 })
