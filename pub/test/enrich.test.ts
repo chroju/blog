@@ -4,7 +4,7 @@ import { extractTitle, fetchTitle } from '../src/enrich.ts'
 import { eventually, mockNetwork, startPub } from './helper.ts'
 
 const network = mockNetwork()
-const pub = startPub()
+const pub = startPub({ pauseDelivery: true })
 const page = (body: string | Uint8Array, type = 'text/html; charset=utf-8') =>
   new Response(body as BodyInit, { headers: { 'Content-Type': type } })
 const redirect = (to: string) => new Response(null, { status: 302, headers: { Location: to } })

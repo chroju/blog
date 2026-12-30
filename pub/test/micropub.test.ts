@@ -3,7 +3,7 @@ import { describe, test } from 'node:test'
 import { TOKEN, assertError, idOf, location, mockNetwork, startPub } from './helper.ts'
 
 mockNetwork()
-const pub = startPub()
+const pub = startPub({ pauseDelivery: true })
 const cite = (url: string) => ({ type: ['h-cite'], properties: { url: [url] } })
 const update = (url: string, ops: Record<string, unknown>) => pub.postJson('/pub/micropub', { action: 'update', url, ...ops })
 const act = (action: string, url: string) => pub.postJson('/pub/micropub', { action, url })
