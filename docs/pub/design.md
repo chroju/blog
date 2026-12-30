@@ -1,6 +1,6 @@
 # Pub 設計
 
-`https://chroju.dev/pub` で公開する、個人用パブリッシング基盤の設計です。設計判断の理由は [decisions.md](decisions.md) にまとめています。
+`https://chroju.dev/pub` で公開する、個人用パブリッシング基盤の設計です。設計判断の理由は [decisions.md](decisions.md)、使い方は [usage.md](usage.md)、デプロイと運用は [deploy.md](deploy.md)、Micropub の仕様との差異は [micropub-conformance.md](micropub-conformance.md) にまとめています。
 
 ## 構成
 
@@ -38,7 +38,7 @@ Cron（15分ごと）───────────────▶ 配信処�
 
 Secret `PUB_TOKENS` に `[{"name":"android","sha256":"<hex>","scopes":["create","media"]}]` の形で保存します。トークンの平文は保存しません。比較は SHA-256 ダイジェスト同士を `timingSafeEqual` で行います。
 
-- scope: `create`、`update`、`delete`（undelete を含む）、`media`、`announce`、`read`（`q=source` と配信状態の閲覧）、`deliver`（再試行）。`q=config` と `q=syndicate-to` は有効なトークンであれば scope を問いません。
+- scope: `create`、`update`、`delete`（undelete を含む）、`media`、`announce`、`read`（`q=source` と配信状態の閲覧）、`deliver`（再試行）。`q=config`、`q=syndicate-to`、`q=category` は有効なトークンであれば scope を問いません。
 - トークンは `Authorization` ヘッダーかボディの `access_token` で受け付けます。両方あれば 400。クエリ文字列では受け付けません。
 - 認証は `verifyToken(token) → { name, scopes } | null` の1関数に閉じ込め、将来は IndieAuth のトークン検証に差し替えられるようにします。
 
@@ -164,7 +164,7 @@ interface SyndicationAdapter {
 - Pleroma: `Idempotency-Key` を送ります（既定の保持は6時間）。明確に拒否された後は新しいキーを使い、結果不明の後は同じキーを使います。キーの記憶は Pleroma のメモリ上にあり、再起動で失われます。そのため、結果不明の後は必ず、送る前に自分の最近の投稿を照合します。
   - 最初の試行以降に作られ、本文、画像の枚数、代替テキストが一致し、ほかの配信のものとして記録されていない投稿を、この配信の投稿とみなします。
   - 候補が複数ある、同じ内容で結果不明の配信がほかにある、本文も代替テキストもなく見分けられない、最初の試行の時刻までさかのぼれない、のいずれかなら、重複も取り違えも防ぐため `failed` にします。再試行しても同じ結果になるため、SNS 側を見て判断します。
-  - 照合のため、トークンには投稿の権限に加えて `read:accounts` と `read:statuses` が必要です。
+  - トークンに必要な scope は、投稿の `write:statuses` と `write:media`、画像の処理の確認に使う `read:media`、照合に使う `read:accounts` と `read:statuses` です。
 
 ### SNS での表示
 
@@ -179,6 +179,48 @@ interface SyndicationAdapter {
 `{url, title, summary?, targets?}`（JSON / form）。`targets` の既定は変数 `ANNOUNCE_TARGETS`。URL のホストは変数 `ANNOUNCE_HOSTS` に限り、`/pub` 以下の URL は拒否します。新規は 202、既に受け付けた URL は 200 で、どちらも配信状態を返します。配信先が1つも設定されていなければ、何も保存せず 503 を返します（受け付けると、同じ URL を後から通知できないため）。Pub の一覧と RSS には載せません。
 
 URL は https にそろえ、フラグメント、末尾スラッシュ、連続するスラッシュ、計測用のパラメータを除き、パスのパーセントエンコーディングの表記を統一してから比べます。`.html` の有無など、サーバー次第の違いは同じとみなしません。
+
+## 公開ページ
+
+`/pub`、`/pub/{id}`、`/pub/feed.xml` と、`/pub*` のほかのパスの 404 を返します。閲覧専用で、投稿や編集の画面はありません。ブログの `layout()` と `/css/site.css` を使い、Pub だけのスタイルはページに埋め込みます。
+
+### 一覧と個別ページ
+
+- 一覧は1ページ50件です。日本時間の日付ごとにまとめ、新しい順に並べます。続きは `?before={id}` で表示します。
+- `?type=` の値が種別でない場合と、`before` の投稿がない場合は 404 を返します。`before` には削除済みの投稿も使えます。
+- 1件ごとに、対象のタイトルとリンク、画像、コメント、「読んだ · 著者」のような動詞と出典、配信済みの SNS へのリンク、時刻を表示します。時刻が個別ページへのリンクです。出典は著者で、なければホスト名です。
+- 個別ページでは、日付、対象の URL、`category` も表示します。画像があれば、最初の Pub の画像を `og:image` に使います。
+- SNS へのリンクは、配信に成功したものだけを、SNS のロゴのアイコンで表示します。
+- 本文の URL はリンクにします。HTML はエスケープします。
+- 削除済みの投稿は 410、存在しない投稿は 404 の HTML を返します。
+
+### RSS
+
+RSS 2.0 で、最新の50件を返します。`?type=` で種別を絞れます。`title` は対象のタイトル、なければ本文の先頭40文字です。`description` に、本文、対象へのリンク、画像を HTML で入れます。`guid` と `link` は個別ページの URL、`category` は投稿の分類です。更新通知は含みません。
+
+### microformats2
+
+一覧は `h-feed`、投稿は `h-entry` です。`p-name`、`e-content`、`u-url`、`dt-published`、`u-photo`、`u-syndication`、`p-author h-card` と、対象を表す `u-read-of`、`u-watch-of`、`u-listen-of`、`u-bookmark-of`（いずれも `h-cite`）を付けます。`p-category` は個別ページだけに付けます。著者の情報は画面には表示しません。
+
+一覧は `<link rel="micropub">` と `Link` ヘッダーで、Micropub Endpoint の場所を示します。
+
+### キャッシュ
+
+HTML と RSS は `Cache-Control: public, max-age=60` です。編集や削除は、遅くとも約1分で再読み込みに反映されます。200 の応答には内容から求めた弱い ETag を付け、変わっていなければ 304 を返します。画像は内容が変わらないため、1年間の `immutable` です。API の応答は `no-store` です。
+
+### Content Security Policy
+
+`default-src 'none'` を基準に、必要なものだけを許可します。
+
+| ディレクティブ | 許可するもの |
+|---|---|
+| `script-src` | 同じオリジン、Google Tag Manager、`layout()` のインラインスクリプト（SHA-256 ハッシュ） |
+| `style-src` | 同じオリジン、Pub のスタイル（SHA-256 ハッシュ） |
+| `img-src` | 同じオリジン、`http:` と `https:` の画像（外部の画像を載せられるため） |
+| `connect-src` | 同じオリジン、Google Analytics の送信先 |
+| `base-uri`、`form-action`、`frame-ancestors` | なし |
+
+インラインスクリプトのハッシュは `layout()` の実際の出力から求めます。ブログ側でスクリプトを変えても、Pub の再デプロイだけで追従します。`Referrer-Policy: strict-origin-when-cross-origin` と `X-Content-Type-Options: nosniff` も付けます。画像は `default-src 'none'; sandbox` で配信します。
 
 ## 初期実装の対象外
 
