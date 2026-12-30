@@ -17,6 +17,8 @@ export interface DeliveryContext {
   delivery: Delivery
   /** 1回の試行全体の期限 */
   signal: AbortSignal
+  /** 投稿が削除されていないことを確かめる。投稿を作成する要求の直前に必ず呼ぶこと */
+  confirm(): Promise<void>
 }
 
 export interface SyndicationAdapter extends Target {
@@ -55,3 +57,6 @@ export class DeliveryError extends Error {
     this.resolved = options.resolved ?? false
   }
 }
+
+/** 投稿が削除されたため、送らずに終える */
+export class DeliveryCanceled extends Error {}

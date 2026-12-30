@@ -3,8 +3,8 @@ import type { Env } from '../env.ts'
 import { type Delivery, postUrl } from '../types.ts'
 import { bluesky } from './bluesky.ts'
 import { pleroma } from './pleroma.ts'
-import { type Claim, MAX_ATTEMPTS, claimDelivery, recordFailure, recordSuccess, savePayload, sweepDue } from './store.ts'
-import { DeliveryError, type SyndicationAdapter, type SyndicationItem, type Target } from './types.ts'
+import { type Claim, MAX_ATTEMPTS, claimDelivery, recordCanceled, recordFailure, recordSuccess, savePayload, sweepDue } from './store.ts'
+import { DeliveryCanceled, DeliveryError, type SyndicationAdapter, type SyndicationItem, type Target } from './types.ts'
 
 export * from './types.ts'
 
@@ -35,7 +35,7 @@ export function configuredTargets(env: Env): Target[] {
  * 配信先が違えば並行して送り、一方の失敗や遅れが他方に影響しないようにする。
  */
 export async function processDeliveries(env: Env, ids?: string[]): Promise<void> {
-  const due = await sweepDue(env.DB, { ...(ids && { ids }), now: Date.now(), limit: MAX_PER_RUN })
+  const due = await sweepDue(env.DB, { ids, now: Date.now(), limit: MAX_PER_RUN })
   const byTarget = Map.groupBy(due, ({ target }) => target)
   await Promise.all(
     [...byTarget.values()].map(async (deliveries) => {
@@ -59,7 +59,8 @@ async function processOne(env: Env, id: string): Promise<void> {
   try {
     posted = await attempt(env, claim)
   } catch (error) {
-    await fail(env, claim, error)
+    if (error instanceof DeliveryCanceled) await recordCanceled(env.DB, claim, Date.now())
+    else await fail(env, claim, error)
     return
   }
   await succeed(env, claim, posted)
@@ -69,7 +70,7 @@ async function attempt(env: Env, claim: Claim): Promise<{ id: string; url: strin
   const { delivery } = claim
   const adapter = configuredAdapters(env).find(({ uid }) => uid === delivery.target)
   if (!adapter) throw new DeliveryError('permanent', '配信先の認証情報が設定されていません')
-  const ctx = { env, delivery, signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS) }
+  const ctx = { env, delivery, signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS), confirm: () => confirm(env, delivery) }
 
   let { payload } = delivery
   if (payload === null) {
@@ -81,7 +82,7 @@ async function attempt(env: Env, claim: Claim): Promise<{ id: string; url: strin
   try {
     return await adapter.deliver(payload, ctx)
   } catch (error) {
-    if (error instanceof DeliveryError) throw error
+    if (error instanceof DeliveryError || error instanceof DeliveryCanceled) throw error
     // 想定外の例外では、送信の前か後かを判断できない
     throw new DeliveryError('retryable', describe(error), { uncertain: true })
   }
@@ -93,7 +94,18 @@ async function loadItem(env: Env, { sourceType, sourceId }: Delivery): Promise<S
     return announcement && { kind: 'announcement', url: announcement.url, announcement }
   }
   const post = await getPost(env.DB, sourceId)
+  if (post && post.deletedAt !== null) throw new DeliveryCanceled()
   return post && { kind: 'post', url: postUrl(env.BASE_URL, post.id), post }
+}
+
+/** 確保してから送るまでに、画像のアップロードなどで時間が空くため、送る直前にも確かめる */
+async function confirm(env: Env, delivery: Delivery): Promise<void> {
+  try {
+    await loadItem(env, delivery)
+  } catch (error) {
+    if (error instanceof DeliveryCanceled) throw error
+    throw new DeliveryError('retryable', describe(error))
+  }
 }
 
 async function fail(env: Env, claim: Claim, cause: unknown): Promise<void> {

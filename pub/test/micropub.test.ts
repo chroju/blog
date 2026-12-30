@@ -67,6 +67,30 @@ describe('作成', () => {
     assert.deepEqual(other['read-of'][0].properties, { name: ['本'], url: ['https://example.com/book'], author: ['著者'] })
   })
 
+  test('name から付いたタイトルは、後から name で何度でも変えられる', async () => {
+    const url = await pub.created({ name: ['元の題'], 'bookmark-of': ['https://example.com/'] })
+    const update = async (operations: Record<string, unknown>) => {
+      assert.equal((await pub.postJson('/pub/micropub', { action: 'update', url, ...operations })).status, 204)
+      const { name, 'bookmark-of': cites } = await pub.source(url)
+      return [cites?.[0].properties.name?.[0], name?.[0]]
+    }
+    assert.deepEqual(await update({ replace: { name: ['新しい題'] } }), ['新しい題', undefined])
+    assert.deepEqual(await update({ add: { category: ['a'] } }), ['新しい題', undefined])
+    assert.deepEqual(await update({ replace: { name: ['さらに新しい題'] } }), ['さらに新しい題', undefined])
+
+    // h-cite の中で指定した題は、投稿の name と独立している
+    const cite = { type: ['h-cite'], properties: { name: ['明示した題'], url: ['https://example.com/'] } }
+    assert.deepEqual(await update({ replace: { 'bookmark-of': [cite] } }), ['明示した題', undefined])
+    assert.deepEqual(await update({ replace: { name: ['別名'] } }), ['明示した題', '別名'])
+  })
+
+  test('表示していない対象のタイトルは、name の更新で失わない', async () => {
+    const url = await pub.created({ name: ['元の題'], 'bookmark-of': ['https://example.com/'] })
+    await pub.postJson('/pub/micropub', { action: 'update', url, add: { 'read-of': ['https://example.org/'] }, replace: { name: ['読んだ題'] } })
+    const source = await pub.source(url)
+    assert.deepEqual([source['read-of'][0].properties.name, source['bookmark-of'][0].properties.name], [['読んだ題'], ['元の題']])
+  })
+
   test('コロンを含む書名を URL と誤認しない', async () => {
     const source = await pub.source(await pub.created({ 'read-of': ['Re:ゼロから始める異世界生活'] }))
     assert.deepEqual(source['read-of'][0].properties, { name: ['Re:ゼロから始める異世界生活'] })
@@ -381,7 +405,7 @@ describe('保存の競合', () => {
   test('同じミリ秒の更新で負けた側は、配信行を追加しない', async () => {
     const { id } = await createPost(pub.db, note('元'), { targets: [], now })
     const current = (await getPost(pub.db, id))!
-    const options = { fetchedName: null, now }
+    const options = { derivedName: null, now }
     assert.equal((await updatePost(pub.db, current, note('勝ち'), options)).updated, true)
     assert.deepEqual(await updatePost(pub.db, current, note('負け'), { ...options, targets: ['bluesky'] }), { updated: false, deliveryIds: [] })
     assert.deepEqual((await getPost(pub.db, id))!.properties.content, ['勝ち'])

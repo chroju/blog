@@ -17,7 +17,7 @@ function tokenEntry(name: string, token: string, scopes: string[]) {
   return { name, sha256: createHash('sha256').update(token).digest('hex'), scopes }
 }
 
-interface OutboundInit {
+export interface OutboundInit {
   method: string
   headers: Headers
   redirect: string | undefined

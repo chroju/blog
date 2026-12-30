@@ -4,6 +4,7 @@ import type { Delivery } from '../types.ts'
 
 export const MAX_ATTEMPTS = 5
 export const LEASE_MS = 5 * 60_000
+const FIRST_ATTEMPT_GRACE_MS = 60_000
 
 /** 期限が来た再試行待ちと、リースが切れたもの。?1 は現在時刻 */
 const DUE = `((status = 'pending' AND next_attempt_at <= ?1) OR (status = 'delivering' AND lease_until < ?1))`
@@ -15,10 +16,14 @@ const DELETED = `(source_type = 'post' AND EXISTS (SELECT 1 FROM posts WHERE pos
  * - 中断した試行の履歴を閉じる
  * - 削除された投稿の配信を取り消す
  * - 最後の試行が中断したものを失敗にする
+ *
+ * ids を渡さない場合（Cron）は、受け付けた直後のまだ試していない行を除く。最初の試行は、
+ * タイトルを補い終えてから waitUntil が行う。件数は、滞っている配信先に占められないよう
+ * 配信先の間で均等に分ける。
  */
-export async function sweepDue(db: D1Database, options: { ids?: string[]; now: number; limit: number }): Promise<{ id: string; target: string }[]> {
+export async function sweepDue(db: D1Database, options: { ids?: string[] | undefined; now: number; limit: number }): Promise<{ id: string; target: string }[]> {
   const { ids, now, limit } = options
-  const only = ids ? 'AND id IN (SELECT value FROM json_each(?3))' : ''
+  const only = ids ? 'id IN (SELECT value FROM json_each(?3))' : '(attempts > 0 OR updated_at <= ?3)'
   const results = await db.batch<{ id: string; target: string }>([
     db
       .prepare(
@@ -41,8 +46,14 @@ export async function sweepDue(db: D1Database, options: { ids?: string[]; now: n
       )
       .bind(now, MAX_ATTEMPTS),
     db
-      .prepare(`SELECT id, target FROM deliveries WHERE ${DUE} ${only} ORDER BY coalesce(next_attempt_at, lease_until), id LIMIT ?2`)
-      .bind(now, limit, ...(ids ? [JSON.stringify(ids)] : [])),
+      .prepare(
+        `SELECT id, target FROM (
+           SELECT id, target, coalesce(next_attempt_at, lease_until) AS due_at,
+             row_number() OVER (PARTITION BY target ORDER BY coalesce(next_attempt_at, lease_until), id) AS turn
+           FROM deliveries WHERE ${DUE} AND ${only}
+         ) ORDER BY turn, due_at, id LIMIT ?2`
+      )
+      .bind(now, limit, ids ? JSON.stringify(ids) : now - FIRST_ATTEMPT_GRACE_MS),
   ])
   return results.at(-1)!.results
 }
@@ -139,11 +150,42 @@ function finishAttempt(db: D1Database, { attemptId }: Claim, outcome: string, er
   return db.prepare('UPDATE delivery_attempts SET finished_at = ?, outcome = ?, error = ? WHERE id = ?').bind(now, outcome, error, attemptId)
 }
 
-/** remote_key（TID）を発行した時刻。UNIX ミリ秒 */
-export function tidTime(tid: string): number {
-  let bits = 0n
-  for (const char of tid) bits = (bits << 5n) | BigInt('234567abcdefghijklmnopqrstuvwxyz'.indexOf(char))
-  return Number(bits >> 10n) / 1000
+/** 削除された投稿の配信を取り消す。以前の試行が届いていた可能性は残す */
+export async function recordCanceled(db: D1Database, claim: Claim, now: number): Promise<void> {
+  const { id, leaseUntil, attempts } = claim.delivery
+  await db.batch([
+    db
+      .prepare(
+        `UPDATE deliveries SET status = 'canceled', next_attempt_at = NULL, lease_until = NULL, updated_at = ?
+         WHERE id = ? AND status = 'delivering' AND lease_until = ? AND attempts = ?`
+      )
+      .bind(now, id, leaseUntil, attempts),
+    finishAttempt(db, claim, 'canceled', null, now),
+  ])
+}
+
+/** remoteIds のうち、同じ配信先のほかの配信のものとして記録済みの ID */
+export async function claimedRemoteIds(db: D1Database, delivery: Delivery, remoteIds: string[]): Promise<string[]> {
+  if (remoteIds.length === 0) return []
+  const { results } = await db
+    .prepare('SELECT remote_id FROM deliveries WHERE target = ? AND id <> ? AND remote_id IN (SELECT value FROM json_each(?))')
+    .bind(delivery.target, delivery.id, JSON.stringify(remoteIds))
+    .all<{ remote_id: string }>()
+  return results.map((row) => row.remote_id)
+}
+
+/** 同じ配信先に、見分けのつかない内容で、同じく届いたか分からない配信がほかにあるか */
+export async function hasRival(db: D1Database, delivery: Delivery): Promise<boolean> {
+  const comparable = (payload: string) =>
+    `json_extract(${payload}, '$.status') || char(10) || (SELECT json_group_array(value ->> 'alt') FROM json_each(${payload}, '$.images'))`
+  const row = await db
+    .prepare(
+      `SELECT 1 FROM deliveries WHERE target = ?1 AND id <> ?2 AND remote_id IS NULL AND (uncertain = 1 OR status = 'delivering')
+         AND payload IS NOT NULL AND ${comparable('payload')} = ${comparable('?3')} LIMIT 1`
+    )
+    .bind(delivery.target, delivery.id, JSON.stringify(delivery.payload))
+    .first()
+  return row !== null
 }
 
 // ---- service_state ----

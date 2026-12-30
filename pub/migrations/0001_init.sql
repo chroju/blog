@@ -14,8 +14,9 @@ CREATE TABLE posts (
   idempotency_key TEXT UNIQUE,
   -- 変更のたびに変わる一意な値。同時に行われた変更の一方だけを成功させる
   revision TEXT NOT NULL,
-  -- タイトルを自動で補ったプロパティ（bookmark-of など）。利用者が指定した name で置き換えてよい
-  fetched_name TEXT
+  -- h-cite の中で指定されていないタイトルを持つプロパティ（bookmark-of など）。
+  -- 自動で補ったか、投稿の name から付けたもので、後から指定された name で置き換えてよい
+  derived_name TEXT
 );
 CREATE INDEX posts_timeline ON posts (published_at DESC, id DESC) WHERE deleted_at IS NULL;
 CREATE INDEX posts_type_timeline ON posts (type, published_at DESC, id DESC) WHERE deleted_at IS NULL;

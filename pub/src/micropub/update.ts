@@ -1,5 +1,5 @@
 import { badRequest, isRecord } from '../http.ts'
-import type { CiteProperty, StoredPost } from '../types.ts'
+import { CITE_PROPERTIES, type CiteProperty, type StoredPost } from '../types.ts'
 import { normalizePublicUrl } from '../url.ts'
 import { type RawProperties, toRawProperties } from './normalize.ts'
 
@@ -60,9 +60,9 @@ function parseDelete(value: unknown): Map<string, unknown[] | undefined> {
 
 /**
  * 保存済みの properties に操作を適用する。結果は normalizePost で検証すること。
- * fetchedName は、更新後も自動で補ったタイトルが残っているプロパティ。
+ * derivedName は、更新後も、h-cite の中で指定されていないタイトルが残っているプロパティ。
  */
-export function applyUpdate(current: StoredPost, ops: UpdateOperations): { raw: RawProperties; fetchedName: CiteProperty | null } {
+export function applyUpdate(current: StoredPost, ops: UpdateOperations): { raw: RawProperties; derivedName: CiteProperty | null } {
   const next: RawProperties = new Map(Object.entries(current.properties))
   for (const [key, values] of ops.replace) next.set(key, key === 'photo' ? withAlt(values, ops.replace) : values)
   for (const [key, values] of ops.add) {
@@ -76,15 +76,16 @@ export function applyUpdate(current: StoredPost, ops: UpdateOperations): { raw: 
   next.delete('mp-syndicate-to')
   next.delete('mp-photo-alt')
 
-  const property = current.fetchedName
+  const property = current.derivedName
   const cite = property && current.properties[property]?.[0]
   // 参照が同じなら、対象そのものは変更されていない
-  if (!cite || next.get(property)?.[0] !== cite) return { raw: next, fetchedName: null }
-  if (!ops.replace.has('name') && !ops.add.has('name')) return { raw: next, fetchedName: property }
-  // 補ったタイトルより利用者の name を優先する。取り除けば、作成時と同じ規則で name がタイトルになる
+  if (!cite || next.get(property)?.[0] !== cite) return { raw: next, derivedName: null }
+  const displayed = CITE_PROPERTIES.find((key) => next.get(key)?.length)
+  if (property !== displayed || (!ops.replace.has('name') && !ops.add.has('name'))) return { raw: next, derivedName: property }
+  // 新しい name を優先する。元のタイトルを取り除けば、作成時と同じ規則で name がタイトルになる
   const { name: _, ...properties } = cite.properties
   next.set(property, [{ ...cite, properties }])
-  return { raw: next, fetchedName: null }
+  return { raw: next, derivedName: null }
 }
 
 /** 代替テキストは同じ操作の中の photo と順番で対応する。追加時に既存の写真とずれないよう先に結合する */

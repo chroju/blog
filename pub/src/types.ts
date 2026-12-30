@@ -59,8 +59,8 @@ export interface Post {
 /** 投稿と、公開しない管理用の値 */
 export interface StoredPost extends Post {
   revision: string
-  /** h-cite の name を自動で補ったプロパティ */
-  fetchedName: CiteProperty | null
+  /** h-cite の中で指定されていないタイトルを持つプロパティ。自動で補ったか、投稿の name から付けた */
+  derivedName: CiteProperty | null
 }
 
 export interface Announcement {

@@ -3,13 +3,11 @@ import { isRecord } from '../http.ts'
 import { compose, plainText } from './compose.ts'
 import { type Reply, type SendOptions, failure, field, isOk, isServerFailure, send } from './http.ts'
 import { type Image, loadImage, selectImages } from './photos.ts'
-import { tidTime } from './store.ts'
+import { claimedRemoteIds, hasRival } from './store.ts'
 import { type DeliveryContext, DeliveryError, type SyndicationAdapter } from './types.ts'
 
-/** Idempotency-Key の保持は既定で6時間。余裕を見て、これを過ぎたら自分の投稿と照合する */
-const KEY_TRUSTED_MS = 5 * 3_600_000
-/** SNS のサーバーとの時計のずれの許容 */
-const CLOCK_SKEW_MS = 60_000
+/** SNS のサーバーとの時計のずれの許容。created_at は秒未満が切り捨てられる */
+const CLOCK_SKEW_MS = 10_000
 const LOOKUP_PAGES = 3
 const LOOKUP_LIMIT = 40
 const MAX_POLLS = 5
@@ -36,12 +34,14 @@ export const pleroma: SyndicationAdapter = {
   async deliver(payload, ctx) {
     const { status, images } = payload as Payload
     const { env, delivery, signal } = ctx
-    if (needsLookup(ctx)) {
+    // キーの記憶はメモリ上にあり、Pleroma の再起動でも失われるため、キーだけには頼らない
+    if (delivery.uncertain) {
       const found = await findPosted(payload as Payload, ctx)
       if (found) return found
     }
 
     const mediaIds = await uploadImages(images, ctx)
+    await ctx.confirm()
     const reply = await call(
       env,
       'statuses',
@@ -65,7 +65,7 @@ export const pleroma: SyndicationAdapter = {
 /**
  * Pleroma は失敗の応答もキーに紐づけて記憶し、同じキーには同じ応答を返す。
  * 5xx と処理中（409）は投稿されたかどうか分からないのでキーを保つ。ただし記憶された 5xx が
- * 返ってきたら同じキーでは進めないため、キーを変え、次の試行で投稿の有無を照合する。
+ * 返ってきたら同じキーでは進めないため、キーを変える。
  */
 function createFailure(reply: Reply): DeliveryError {
   const replayed = reply.headers.get('Idempotent-Replayed') === 'true'
@@ -115,14 +115,10 @@ async function uploadImages(images: Image[], { env, signal }: DeliveryContext): 
   return ids
 }
 
-/** 結果不明のとき、同じキーの再送だけでは重複を防げない場合。キーを変えた後もこれに当たる */
-function needsLookup({ delivery }: DeliveryContext): boolean {
-  if (!delivery.uncertain) return false
-  const first = delivery.firstAttemptAt ?? 0
-  return Date.now() - first > KEY_TRUSTED_MS || tidTime(delivery.remoteKey!) > first + 1_000
-}
-
-/** 最初の試行以降の自分の投稿から、同じ内容のものを探す */
+/**
+ * 最初の試行以降の自分の投稿から、この配信で作られたものを探す。
+ * 取り違えると、一方が送られないまま成功になるため、1つに決められなければ失敗にする。
+ */
 async function findPosted(payload: Payload, { env, delivery, signal }: DeliveryContext): Promise<{ id: string; url: string } | undefined> {
   const account = await call(env, 'verify_credentials', '/api/v1/accounts/verify_credentials', {}, { signal })
   if (!isOk(account)) throw failure('Pleroma verify_credentials', account)
@@ -130,39 +126,54 @@ async function findPosted(payload: Payload, { env, delivery, signal }: DeliveryC
   if (!accountId) throw new DeliveryError('retryable', 'Pleroma verify_credentials の応答が不正です')
 
   const since = (delivery.firstAttemptAt ?? 0) - CLOCK_SKEW_MS
+  const matches: { id: string; url: string }[] = []
   let maxId: string | undefined
-  for (let page = 0; page < LOOKUP_PAGES; page++) {
+  for (let page = 0; ; page++) {
+    if (page >= LOOKUP_PAGES) throw unconfirmed()
     const query = new URLSearchParams({ limit: String(LOOKUP_LIMIT), exclude_reblogs: 'true', ...(maxId && { max_id: maxId }) })
     const reply = await call(env, 'account statuses', `/api/v1/accounts/${encodeURIComponent(accountId)}/statuses?${query}`, {}, { signal })
     if (!isOk(reply)) throw failure('Pleroma account statuses', reply)
     if (!Array.isArray(reply.body)) throw new DeliveryError('retryable', 'Pleroma account statuses の応答が不正です')
     const statuses: unknown[] = reply.body
     const recent = statuses.filter((status) => Date.parse(field(status, 'created_at') ?? '') >= since)
-    const match = recent.find((status) => isSamePost(status, payload))
-    if (match) return postedStatus(match)
-    if (recent.length < statuses.length || statuses.length === 0) return undefined
+    matches.push(...recent.filter((status) => isSamePost(status, payload)).flatMap((status) => postedStatus(status) ?? []))
+    if (recent.length < statuses.length || statuses.length === 0) break
     maxId = field(statuses.at(-1), 'id')
   }
-  // 最初の試行の時刻までさかのぼれなければ、送ると重複するおそれがある
-  throw new DeliveryError('permanent', 'Pleroma に投稿済みかどうかを確認できませんでした')
+
+  const claimed = new Set(await claimedRemoteIds(env.DB, delivery, matches.map(({ id }) => id)))
+  const candidates = matches.filter(({ id }) => !claimed.has(id))
+  if (candidates.length === 0) return undefined
+  // 本文も代替テキストもない画像だけの投稿は、別の画像でも同じに見える
+  const distinctive = payload.status !== '' || payload.images.every(({ alt }) => alt !== '')
+  if (candidates.length > 1 || !distinctive || (await hasRival(env.DB, delivery))) throw unconfirmed()
+  return candidates[0]
 }
 
-function isSamePost(status: unknown, payload: Payload): boolean {
+function unconfirmed(): DeliveryError {
+  return new DeliveryError('permanent', 'Pleroma に投稿済みかどうかを確認できませんでした')
+}
+
+function isSamePost(status: unknown, { status: text, images }: Payload): boolean {
   if (!isRecord(status)) return false
-  const attachments = Array.isArray(status.media_attachments) ? status.media_attachments.length : 0
+  const attachments: unknown[] = Array.isArray(status.media_attachments) ? status.media_attachments : []
+  // 代替テキストがない画像には、インスタンスの設定によってファイル名などが付く
+  const sameImages =
+    attachments.length === images.length &&
+    images.every(({ alt }, i) => alt === '' || comparable(field(attachments[i], 'description') ?? '') === comparable(alt))
   const plain = isRecord(status.pleroma) ? field(status.pleroma.content, 'text/plain') : undefined
-  const text = plain ?? (field(status, 'content') ?? '').replace(/<[^>]*>/g, '')
-  return attachments === payload.images.length && comparable(text) === comparable(payload.status)
+  return sameImages && comparable(plain ?? decodeHtml(field(status, 'content') ?? '')) === comparable(text)
 }
 
 const ENTITIES: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&amp;': '&' }
 
-/** 改行は <br> になり、@user@host は @user と表示されるため、その差を除いて比べる */
+function decodeHtml(html: string): string {
+  return html.replace(/<[^>]*>/g, '').replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => ENTITIES[entity]!)
+}
+
+/** 改行は失われ、@user@host は @user と表示されるため、その差を除いて比べる */
 function comparable(text: string): string {
-  return text
-    .replace(/&(?:lt|gt|quot|#39|amp);/g, (entity) => ENTITIES[entity]!)
-    .replace(/(@[\w.-]+)@[\w.-]+/g, '$1')
-    .replace(/\s+/g, '')
+  return text.replace(/(@[\w.-]+)@[\w.-]+/g, '$1').replace(/\s+/g, '')
 }
 
 function postedStatus(status: unknown): { id: string; url: string } | undefined {

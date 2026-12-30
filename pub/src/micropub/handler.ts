@@ -186,10 +186,10 @@ async function update(env: Env, ctx: ExecutionContext, token: TokenInfo, body: B
   for (let attempt = 0; attempt < 3; attempt++) {
     const current = await requirePost(env, url)
     if (current.deletedAt !== null) throw badRequest('削除された投稿は更新できません')
-    const { raw, fetchedName } = applyUpdate(current, ops)
+    const { raw, derivedName } = applyUpdate(current, ops)
     const next = normalizePost(raw, current.published)
     await assertOwnMediaExists(env, next.properties)
-    const result = await updatePost(env.DB, current, next, { targets, fetchedName, now: Date.now() })
+    const result = await updatePost(env.DB, current, next, { targets, derivedName: next.derivedName ?? derivedName, now: Date.now() })
     deliveryIds.push(...result.deliveryIds)
     if (result.updated) {
       ctx.waitUntil(runBackground(env, { ...(citeOf(next) && { enrichPostId: current.id }), deliveryIds }))

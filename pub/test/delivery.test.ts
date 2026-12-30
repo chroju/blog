@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { deflateSync, crc32 } from 'node:zlib'
 import { randomBytes } from 'node:crypto'
+import { processDeliveries } from '../src/delivery/index.ts'
+import { claimDelivery, recordCanceled, recordFailure, savePayload, sweepDue } from '../src/delivery/store.ts'
+import type { Env } from '../src/env.ts'
 import { DID, FakeSns, SECRETS } from './delivery-sns.ts'
 import { eventually, idOf, location, mockNetwork, startPub } from './helper.ts'
 
@@ -248,6 +251,21 @@ describe('配信', () => {
     assert.deepEqual([(await rows(url)).bluesky!.status, sns.calls.length], ['canceled', before])
   })
 
+  for (const [target, step] of [['bluesky', 'uploadBlob'], ['pleroma', 'media']] as const) {
+    test(`確保した後、送る直前までに削除されたら送らない: ${target}`, async () => {
+      const image = await upload(8)
+      sns.intercept = async (name) => {
+        if (name === step) await pub.db.prepare('UPDATE posts SET deleted_at = 1').run()
+        return undefined
+      }
+      const url = await publish({ content: ['x'], photo: [image] }, [target])
+      const row = (await rows(url))[target]!
+      assert.deepEqual([row.status, row.uncertain, row.next_attempt_at, sns.count(step)], ['canceled', 0, null, 1])
+      assert.equal(sns.records.size + sns.statuses.length, 0)
+      assert.equal(await pub.db.prepare('SELECT outcome FROM delivery_attempts').first('outcome'), 'canceled')
+    })
+  }
+
   test('再試行では、編集後でも最初に確定した内容を送る', async () => {
     sns.intercept = (name) => (name === 'putRecord' ? failWith(503) : undefined)
     const url = await publish({ content: ['最初'] }, ['bluesky'])
@@ -276,6 +294,44 @@ describe('配信', () => {
     assert.equal(sns.statuses.length, 3)
     await cron()
     assert.equal(sns.statuses.length, 4)
+  })
+
+  test('一方の配信先が滞っていても、他方の配信を遅らせない', async () => {
+    sns.intercept = (name) => (name === 'createSession' || name === 'instance' ? failWith(503) : undefined)
+    for (let i = 0; i < 4; i++) await publish({ content: [`${i}`] }, ['bluesky'])
+    await publish({ content: ['pleroma'] }, ['pleroma'])
+    sns.intercept = (name) => (name === 'createSession' ? failWith(503) : undefined)
+    await pub.db.prepare(`UPDATE deliveries SET next_attempt_at = CASE target WHEN 'bluesky' THEN 0 ELSE 1 END`).run()
+    await cron()
+    assert.equal(sns.statuses.length, 1)
+  })
+
+  test('Cron は、受け付けた直後の行を waitUntil に任せる', async () => {
+    let finish = () => {}
+    network.respond(async (url, init) => {
+      if (new URL(url).hostname !== 'example.com') return sns.handle(url, init)
+      await new Promise<void>((resolve) => (finish = resolve))
+      return new Response('<title>後から取得した題</title>', { headers: { 'Content-Type': 'text/html' } })
+    })
+    const url = await pub.created({ 'bookmark-of': ['https://example.com/slow'], 'mp-syndicate-to': ['pleroma'] })
+    await eventually(async () => network.requests, (requests) => requests.length > 0)
+    await cron()
+    assert.equal((await rows(url)).pleroma!.attempts, 0)
+    finish()
+    await settled(url)
+    assert.equal(sns.last('statuses').json.status, '後から取得した題\nhttps://example.com/slow')
+  })
+
+  test('waitUntil が始まらなかった行は、1分たてば Cron が送る', async () => {
+    await pub.db.prepare('CREATE TRIGGER pause BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(IGNORE); END').run()
+    const url = await pub.created({ content: ['x'], 'mp-syndicate-to': ['pleroma'] })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    await pub.db.prepare('DROP TRIGGER pause').run()
+    await cron()
+    assert.equal((await rows(url)).pleroma!.attempts, 0)
+    await pub.db.prepare('UPDATE deliveries SET updated_at = updated_at - 61000').run()
+    await cron()
+    assert.equal((await rows(url)).pleroma!.status, 'succeeded')
   })
 
   test('更新通知をタイトルと URL で送る', async () => {
@@ -346,6 +402,21 @@ describe('Bluesky', () => {
     await retryNow()
     assert.equal((await rows(url)).bluesky!.status, 'succeeded')
     assert.deepEqual(sns.last('putRecord').json, first)
+  })
+
+  test('結果不明の後、投稿がないと確かめてから拒否されたら、届いていないと確定する', async () => {
+    sns.intercept = (name) => (name === 'putRecord' ? failWith(500) : undefined)
+    const url = await publish({ content: ['x'] }, ['bluesky'])
+    sns.intercept = (name) => (name === 'putRecord' ? failWith(400, { error: 'InvalidRequest' }) : undefined)
+    await retryNow()
+    const row = (await rows(url)).bluesky!
+    assert.deepEqual([row.status, row.uncertain], ['failed', 0])
+  })
+
+  test('ホスト名のない URL を含む本文も、拒否されずに送れる', async () => {
+    const { bluesky } = await rows(await publish({ content: ['https:///foo と https://example.com/'] }, ['bluesky']))
+    assert.equal(bluesky!.status, 'succeeded')
+    assert.equal(sns.records.get(bluesky!.remote_key).facets.length, 1)
   })
 
   test('セッションを使い回し、期限が切れたら更新し、更新できなければ作り直す', async () => {
@@ -427,8 +498,8 @@ describe('Pleroma', () => {
     assert.equal(sns.last('statuses').headers.get('Idempotency-Key'), rejected.remote_key)
   })
 
-  test('結果不明の後は同じキーを使い、照合せずに送り直す', async () => {
-    sns.intercept = lostResponse
+  test('結果不明で投稿が見つからなければ、同じキーで送り直す', async () => {
+    sns.intercept = (name) => (name === 'statuses' ? failWith(502) : undefined)
     const url = await publish({ content: ['x'] }, ['pleroma'])
     const lost = (await rows(url)).pleroma!
     assert.deepEqual([lost.status, lost.uncertain], ['pending', 1])
@@ -436,7 +507,8 @@ describe('Pleroma', () => {
     await retryNow()
     const done = (await rows(url)).pleroma!
     assert.deepEqual([done.status, done.remote_key, done.remote_id], ['succeeded', lost.remote_key, '1'])
-    assert.deepEqual([sns.count('statuses'), sns.statuses.length, sns.count('timeline')], [2, 1, 0])
+    assert.deepEqual([sns.count('statuses'), sns.statuses.length, sns.count('timeline')], [2, 1, 1])
+    assert.equal(sns.last('statuses').headers.get('Idempotency-Key'), lost.remote_key)
   })
 
   test('応答がないまま時間切れになったら、結果不明として同じキーを使う', async () => {
@@ -461,15 +533,23 @@ describe('Pleroma', () => {
   })
 
   test('処理中（409）は結果不明として同じキーで再試行する', async () => {
-    sns.intercept = (name) => (name === 'statuses' ? failWith(409) : undefined)
+    let key = ''
+    sns.intercept = (name, _proceed, { headers }) => {
+      if (name !== 'statuses') return undefined
+      key = headers.get('Idempotency-Key')!
+      sns.startRequest(key)
+      return failWith(504)
+    }
     const url = await publish({ content: ['x'] }, ['pleroma'])
+    sns.intercept = () => undefined
+    await retryNow()
     const row = (await rows(url)).pleroma!
-    assert.deepEqual([row.status, row.uncertain, row.remote_key], ['pending', 1, sns.last('statuses').headers.get('Idempotency-Key')])
+    assert.deepEqual([row.status, row.uncertain, row.remote_key, row.last_error], ['pending', 1, key, 'Pleroma statuses: HTTP 409'])
   })
 
   test('送信前の失敗では、以前の結果不明とキーを保つ', async () => {
     const image = await upload(8)
-    sns.intercept = lostResponse
+    sns.intercept = (name) => (name === 'statuses' ? failWith(502) : undefined)
     const url = await publish({ content: ['x'], photo: [image] }, ['pleroma'])
     const { remote_key } = (await rows(url)).pleroma!
     sns.intercept = (name) => (name === 'media' ? failWith(503) : undefined)
@@ -486,25 +566,26 @@ describe('Pleroma', () => {
             sns.post(json)
             return { status: 500, body: {} }
           })
-        : undefined
+        : name === 'timeline' && sns.count('timeline') === 1
+          ? Response.json([]) // 一覧への反映が遅れた場合
+          : undefined
     const url = await publish({ content: ['x'] }, ['pleroma'])
     const first = (await rows(url)).pleroma!
     await retryNow()
     const second = (await rows(url)).pleroma!
     assert.deepEqual([second.status, second.uncertain], ['pending', 1])
     assert.notEqual(second.remote_key, first.remote_key)
-    await age(HOUR)
     await retryNow()
     assert.deepEqual([(await rows(url)).pleroma!.status, sns.statuses.length, sns.count('statuses')], ['succeeded', 1, 2])
   })
 
-  describe('結果不明のまま5時間を超えた場合', () => {
+  describe('結果不明の後の照合', () => {
     const content = ['改行と\n記号 <b> & "引用"\nhttps://example.com/?a=1&b=2']
     async function lost(delivered: boolean): Promise<string> {
       sns.intercept = (name, proceed) => (delivered || name !== 'statuses' ? lostResponse(name, proceed) : failWith(502))
       const url = await publish({ content }, ['pleroma'])
       sns.intercept = () => undefined
-      sns.forgetIdempotency()
+      sns.restartPleroma()
       await age(5.1 * HOUR)
       for (const status of sns.statuses) status.created_at = new Date(Date.now() - 5.1 * HOUR).toISOString()
       return url
@@ -527,6 +608,102 @@ describe('Pleroma', () => {
       assert.deepEqual([row.status, row.remote_id, sns.count('timeline')], ['succeeded', '2', 1])
     })
 
+    test('直後に Pleroma が再起動しても重複しない', async () => {
+      sns.intercept = lostResponse
+      const url = await publish({ content: ['x'] }, ['pleroma'])
+      sns.intercept = () => undefined
+      sns.restartPleroma()
+      await retryNow()
+      assert.deepEqual([(await rows(url)).pleroma!.status, sns.statuses.length], ['succeeded', 1])
+    })
+
+    /** 応答を失わせたまま配信する */
+    async function publishLost(properties: Record<string, unknown[]>, delivered: boolean): Promise<string> {
+      sns.intercept = (name, proceed) => (name !== 'statuses' ? undefined : delivered ? lostResponse(name, proceed) : failWith(502))
+      const url = await publish(properties, ['pleroma'])
+      sns.intercept = () => undefined
+      return url
+    }
+
+    test('ほかの配信のものとして記録した投稿は、同じ文面でも選ばない', async () => {
+      const url = await publishLost({ content: ['おはよう'] }, false)
+      const other = await publish({ content: ['おはよう'] }, ['pleroma'])
+      await retryNow()
+      assert.deepEqual([(await rows(other)).pleroma!.remote_id, (await rows(url)).pleroma!.remote_id, sns.statuses.length], ['1', '2', 2])
+    })
+
+    test('代替テキストが違う画像は別の投稿とみなす', async () => {
+      const image = await upload(8)
+      const url = await publishLost({ photo: [{ value: image, alt: '猫' }] }, false)
+      sns.post({ status: '', media_ids: ['x'] })
+      sns.statuses[0].media_attachments[0].description = '犬'
+      await retryNow()
+      assert.deepEqual([(await rows(url)).pleroma!.remote_id, sns.statuses[1].media_attachments[0].description], ['2', '猫'])
+    })
+
+    test('代替テキストが同じ画像は見つける', async () => {
+      const image = await upload(8)
+      const url = await publishLost({ photo: [{ value: image, alt: '猫 と\n犬' }] }, true)
+      await retryNow()
+      assert.deepEqual([(await rows(url)).pleroma!.remote_id, sns.statuses.length], ['1', 1])
+    })
+
+    const unconfirmed = async (url: string) => {
+      const row = (await rows(url)).pleroma!
+      assert.deepEqual([row.status, row.uncertain, row.remote_url, row.last_error], ['failed', 1, null, 'Pleroma に投稿済みかどうかを確認できませんでした'])
+    }
+
+    test('見分ける手がかりのない画像だけの投稿は、成功とみなさない', async () => {
+      const image = await upload(8)
+      const url = await publishLost({ photo: [image] }, true)
+      await retryNow()
+      await unconfirmed(url)
+      assert.equal(sns.count('statuses'), 1)
+    })
+
+    test('同じ内容の候補が複数あれば、成功とみなさない', async () => {
+      const url = await publishLost({ content: ['x'] }, true)
+      sns.post({ status: 'x' })
+      await retryNow()
+      await unconfirmed(url)
+      assert.equal(sns.count('statuses'), 1)
+    })
+
+    test('同じ内容で届いたか分からない配信がほかにあれば、成功とみなさない', async () => {
+      const image = await upload(8)
+      const lost = await publishLost({ content: ['散歩'], photo: [image] }, false)
+      const delivered = await publishLost({ content: ['散歩'], photo: [image] }, true)
+      await retryNow()
+      await unconfirmed(lost)
+      await unconfirmed(delivered)
+      assert.equal(sns.count('statuses'), 2)
+    })
+
+    test('最初の試行の少し前に作られた投稿は選ばない', async () => {
+      sns.post({ status: 'x' }, Date.now() - 30_000)
+      const url = await publishLost({ content: ['x'] }, false)
+      await retryNow()
+      assert.equal((await rows(url)).pleroma!.remote_id, '2')
+    })
+
+    test('結果不明の後、記憶された拒否が返ったら、届いていないと確定する', async () => {
+      const url = await publishLost({ content: ['x'] }, false)
+      const key = (await rows(url)).pleroma!.remote_key
+      sns.withKey(key, () => ({ status: 422, body: {} }))
+      await retryNow()
+      const row = (await rows(url)).pleroma!
+      assert.deepEqual([row.status, row.uncertain], ['failed', 0])
+      assert.notEqual(row.remote_key, key)
+    })
+
+    test('結果不明の後、記憶でない拒否が返っても、結果不明のままにする', async () => {
+      const url = await publishLost({ content: ['x'] }, false)
+      sns.intercept = (name) => (name === 'statuses' ? failWith(422) : undefined)
+      await retryNow()
+      const row = (await rows(url)).pleroma!
+      assert.deepEqual([row.status, row.uncertain], ['failed', 1])
+    })
+
     test('確認できなければ送らない', async () => {
       const url = await lost(true)
       sns.intercept = (name) => (name === 'timeline' ? failWith(403) : undefined)
@@ -536,7 +713,7 @@ describe('Pleroma', () => {
       // 以降の投稿が多く、最初の試行の時刻までさかのぼれない場合
       sns.intercept = () => undefined
       for (let i = 0; i < 130; i++) sns.post({ status: `${i}` })
-      await pub.db.prepare(`UPDATE deliveries SET status = 'pending', attempts = 0`).run()
+      await pub.db.prepare(`UPDATE deliveries SET status = 'pending', attempts = 1`).run()
       await retryNow()
       assert.equal((await rows(url)).pleroma!.last_error, 'Pleroma に投稿済みかどうかを確認できませんでした')
       assert.equal(sns.count('statuses'), 1)
@@ -563,5 +740,95 @@ describe('Pleroma', () => {
     assert.equal((form.get('file') as File).type, 'image/webp')
     assert.equal(sns.count('mediaStatus'), 1)
     assert.deepEqual(sns.last('statuses').json.media_ids, ['m1'])
+  })
+})
+
+/** Worker を通さずに呼び、時刻や D1 の失敗を細かく制御する */
+describe('行の確保と記録', () => {
+  /** 再試行待ちの行を1つ作る */
+  async function pendingRow(): Promise<{ url: string; id: string }> {
+    sns.intercept = (name) => (name === 'instance' ? failWith(503) : undefined)
+    const url = await publish({ content: ['x'] }, ['pleroma'])
+    sns.intercept = () => undefined
+    await pub.db.prepare('UPDATE deliveries SET next_attempt_at = 0').run()
+    return { url, id: (await rows(url)).pleroma!.id }
+  }
+  const localEnv = (db: D1Database = pub.db) =>
+    ({ BASE_URL: 'https://chroju.dev', DB: db, PLEROMA_BASE_URL: 'https://pleroma.example', ...SECRETS }) as unknown as Env
+
+  test('同時に確保しても1つだけが成功する', async () => {
+    const { url, id } = await pendingRow()
+    const now = Date.now()
+    const claims = await Promise.all(Array.from({ length: 5 }, (_, i) => claimDelivery(pub.db, id, now + i)))
+    assert.equal(claims.filter((claim) => claim !== null).length, 1)
+    assert.equal((await rows(url)).pleroma!.attempts, 2)
+    assert.equal(await pub.count('delivery_attempts'), 2)
+  })
+
+  test('掃除の後に削除された投稿の行は確保しない', async () => {
+    const { id } = await pendingRow()
+    await pub.db.prepare('UPDATE posts SET deleted_at = 1').run()
+    assert.equal(await claimDelivery(pub.db, id, Date.now()), null)
+  })
+
+  test('リースを失った処理は、後の処理の内容と状態を上書きしない', async () => {
+    const { url, id } = await pendingRow()
+    const stale = (await claimDelivery(pub.db, id, Date.now()))!
+    await expireLease()
+    const current = (await claimDelivery(pub.db, id, Date.now() + 1))!
+    assert.equal(await savePayload(pub.db, stale, { status: '古い' }), false)
+    const failure = { error: 'x', outcome: 'failed', uncertain: false, rotateKey: true, nextAttemptAt: null } as const
+    await recordFailure(pub.db, stale, failure, Date.now())
+    await recordCanceled(pub.db, stale, Date.now())
+    const row = (await rows(url)).pleroma!
+    assert.deepEqual([row.status, row.payload, row.uncertain, row.remote_key], ['delivering', null, 1, current.delivery.remoteKey])
+    assert.equal(await savePayload(pub.db, current, { status: '新しい' }), true)
+  })
+
+  test('期限の古い順に選ぶ', async () => {
+    const ids = []
+    for (let i = 0; i < 3; i++) ids.push((await pendingRow()).id)
+    for (const [i, due] of [30, 10, 20].entries()) await pub.db.prepare('UPDATE deliveries SET next_attempt_at = ? WHERE id = ?').bind(due, ids[i]).run()
+    const due = await sweepDue(pub.db, { now: Date.now(), limit: 2 })
+    assert.deepEqual(due.map(({ id }) => id), [ids[1], ids[2]])
+  })
+
+  test('投稿できたことの記録に失敗したら、記録だけをやり直す', async () => {
+    const { url, id } = await pendingRow()
+    let failures = 2
+    const db = new Proxy(pub.db, {
+      get(target, key) {
+        if (key !== 'prepare') return typeof target[key as 'batch'] === 'function' ? target[key as 'batch'].bind(target) : undefined
+        return (sql: string) => {
+          if (sql.includes(`SET status = 'succeeded'`) && failures-- > 0) throw new Error('D1_ERROR')
+          return target.prepare(sql)
+        }
+      },
+    })
+    await processDeliveries(localEnv(db), [id])
+    assert.deepEqual([(await rows(url)).pleroma!.status, sns.count('statuses'), failures], ['succeeded', 1, -1])
+  })
+
+  test('応答のない要求が続いても、1回の試行は20秒で終える', async () => {
+    const { url, id } = await pendingRow()
+    const { timeout } = AbortSignal
+    const { fetch } = globalThis
+    const limits: number[] = []
+    // 試行全体の期限だけを早める。要求ごとの期限には掛からない
+    AbortSignal.timeout = (ms) => {
+      limits.push(ms)
+      return timeout.call(AbortSignal, ms === 20_000 ? 50 : ms)
+    }
+    globalThis.fetch = (_input, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason)))
+    const started = performance.now()
+    try {
+      await processDeliveries(localEnv(), [id])
+    } finally {
+      AbortSignal.timeout = timeout
+      globalThis.fetch = fetch
+    }
+    assert.ok(limits.includes(20_000))
+    assert.ok(performance.now() - started < 5_000)
+    assert.equal((await rows(url)).pleroma!.last_error, 'Pleroma instance: タイムアウトしました')
   })
 })

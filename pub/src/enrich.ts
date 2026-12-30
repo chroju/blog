@@ -25,9 +25,9 @@ export async function enrichPost(env: Env, postId: string): Promise<void> {
     const target = latest && citeOf(latest)
     if (!latest || latest.deletedAt !== null || !target || target.properties.url?.[0] !== url || target.properties.name) return
     target.properties.name = [title]
-    const fetchedName = CITE_PROPERTIES.find((property) => latest.properties[property]?.[0] === target) ?? null
+    const derivedName = CITE_PROPERTIES.find((property) => latest.properties[property]?.[0] === target) ?? null
     const next = normalizePost(toRawProperties({ ...latest.properties }), latest.published)
-    const { updated } = await updatePost(env.DB, latest, next, { fetchedName, now: Date.now() })
+    const { updated } = await updatePost(env.DB, latest, next, { derivedName, now: Date.now() })
     if (updated) return
   }
 }

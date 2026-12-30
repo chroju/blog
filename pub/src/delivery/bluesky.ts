@@ -52,6 +52,7 @@ export const bluesky: SyndicationAdapter = {
     if (ctx.delivery.uncertain && (await exists(client, did, rkey))) return posted
 
     const embed = images.length ? { embed: { $type: 'app.bsky.embed.images', images: await uploadImages(client, images, ctx) } } : {}
+    await ctx.confirm()
     const reply = await client.call(
       'com.atproto.repo.putRecord',
       {

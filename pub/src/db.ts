@@ -39,10 +39,10 @@ interface PostRow {
   updated_at: number
   deleted_at: number | null
   revision: string
-  fetched_name: CiteProperty | null
+  derived_name: CiteProperty | null
 }
 
-const POST_COLUMNS = 'id, type, properties, published, published_at, created_at, updated_at, deleted_at, revision, fetched_name'
+const POST_COLUMNS = 'id, type, properties, published, published_at, created_at, updated_at, deleted_at, revision, derived_name'
 
 function toPost(row: PostRow): StoredPost {
   return {
@@ -55,7 +55,7 @@ function toPost(row: PostRow): StoredPost {
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
     revision: row.revision,
-    fetchedName: row.fetched_name,
+    derivedName: row.derived_name,
   }
 }
 
@@ -159,10 +159,21 @@ async function createPostWithId(
   // 同じキーの要求が同時に来ても、一意制約により先着の1件だけが保存される
   const insert = db
     .prepare(
-      `INSERT INTO posts (id, type, properties, published, published_at, created_at, updated_at, idempotency_key, revision)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`
+      `INSERT INTO posts (id, type, properties, published, published_at, created_at, updated_at, idempotency_key, revision, derived_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`
     )
-    .bind(id, post.type, JSON.stringify(post.properties), post.properties.published[0], post.publishedAt, now, now, idempotencyKey ?? null, revision)
+    .bind(
+      id,
+      post.type,
+      JSON.stringify(post.properties),
+      post.properties.published[0],
+      post.publishedAt,
+      now,
+      now,
+      idempotencyKey ?? null,
+      revision,
+      post.derivedName
+    )
   const exists = { sql: 'SELECT 1 FROM posts WHERE id = ? AND revision = ?', params: [id, revision] }
   const [inserted, ...deliveries] = await db.batch([
     insert,
@@ -183,13 +194,13 @@ export async function updatePost(
   db: D1Database,
   current: StoredPost,
   next: NormalizedPost,
-  options: { targets?: string[]; fetchedName: CiteProperty | null; now: number }
+  options: { targets?: string[]; derivedName: CiteProperty | null; now: number }
 ): Promise<{ updated: boolean; deliveryIds: string[] }> {
   // 時刻は同時の更新で等しくなり得る。負けた側が配信行を追加しないよう、一意な値で見分ける
   const revision = crypto.randomUUID()
   const update = db
     .prepare(
-      `UPDATE posts SET type = ?, properties = ?, published = ?, published_at = ?, updated_at = ?, fetched_name = ?, revision = ?
+      `UPDATE posts SET type = ?, properties = ?, published = ?, published_at = ?, updated_at = ?, derived_name = ?, revision = ?
        WHERE id = ? AND revision = ? AND deleted_at IS NULL RETURNING id`
     )
     .bind(
@@ -198,7 +209,7 @@ export async function updatePost(
       next.properties.published[0],
       next.publishedAt,
       options.now,
-      options.fetchedName,
+      options.derivedName,
       revision,
       current.id,
       current.revision

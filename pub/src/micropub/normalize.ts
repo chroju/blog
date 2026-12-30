@@ -2,6 +2,7 @@ import { badRequest, isRecord } from '../http.ts'
 import { cleanLine, cleanText } from '../text.ts'
 import {
   CITE_PROPERTIES,
+  type CiteProperty,
   type HCite,
   type Photo,
   type PostProperties,
@@ -18,6 +19,8 @@ export interface NormalizedPost {
   type: PostType
   properties: PostProperties
   publishedAt: number
+  /** 投稿の name をタイトルとして付けたプロパティ */
+  derivedName: CiteProperty | null
 }
 
 const MAX_CONTENT = 50_000
@@ -45,12 +48,16 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
   const type = discoverType(raw, properties)
 
   const name = single(raw, 'name')
+  let derivedName: CiteProperty | null = null
   if (name !== undefined) {
     const line = publicLine(text(name, 'name'), 'name')
-    const cite = type === 'note' || type === 'photo' ? undefined : properties[`${type}-of`]?.[0]
+    const property = type === 'note' || type === 'photo' ? null : (`${type}-of` as const)
+    const cite = property && properties[property]?.[0]
     // ブックマークレットは name にページのタイトルを入れて送れば済む
-    if (cite && !cite.properties.name) cite.properties.name = [line]
-    else if (line) properties.name = [line]
+    if (cite && !cite.properties.name) {
+      cite.properties.name = [line]
+      derivedName = property
+    } else if (line) properties.name = [line]
   }
 
   const categories = values(raw, 'category').map((value) => limited(cleanLine(text(value, 'category')), 'category', MAX_LINE))
@@ -69,7 +76,7 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
   }
 
   if (type === 'note' && !properties.content) throw badRequest('content が必要です')
-  return { type, properties, publishedAt }
+  return { type, properties, publishedAt, derivedName }
 }
 
 function parseContent(value: unknown): string | undefined {

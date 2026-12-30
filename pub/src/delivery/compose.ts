@@ -31,8 +31,11 @@ const MAX_DESCRIPTION = 300
 const segmenter = new Intl.Segmenter('ja', { granularity: 'grapheme' })
 const encoder = new TextEncoder()
 
-/** 日本語の文中の URL は空白で区切られないことが多いため、ASCII の範囲だけを URL とみなす */
-const URL_PATTERN = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi
+/**
+ * 日本語の文中の URL は空白で区切られないことが多いため、ASCII の範囲だけを URL とみなす。
+ * `https:///x` はホスト名がなく、facet に入れると Bluesky が投稿ごと拒否する。
+ */
+const URL_PATTERN = /https?:\/\/[A-Za-z0-9][A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]*/gi
 
 export function linkify(text: string): Segment[] {
   const segments: Segment[] = []
@@ -50,34 +53,47 @@ export function linkify(text: string): Segment[] {
 
 /** 文の句読点と、対応する開き括弧のない閉じ括弧を URL から外す */
 function trimUrl(raw: string): string {
-  let url = raw
-  for (;;) {
-    const last = url.at(-1)!
-    const unmatched = (last === ')' && !url.includes('(')) || (last === ']' && !url.includes('['))
-    if (!unmatched && !/[.,;:!?'*]/.test(last)) return url
-    url = url.slice(0, -1)
+  const count = (char: string) => raw.split(char).length - 1
+  let extraParens = count(')') - count('(')
+  let extraBrackets = count(']') - count('[')
+  let end = raw.length
+  for (; end > 0; end--) {
+    const last = raw[end - 1]!
+    if (last === ')' && extraParens > 0) extraParens--
+    else if (last === ']' && extraBrackets > 0) extraBrackets--
+    else if (!/[.,;:!?'*]/.test(last)) break
   }
+  return raw.slice(0, end)
 }
 
 /**
  * 投稿の文面を作る。上限を超えるときと omitted（載せられない画像がある）のときは、
- * 全体を読めるようパーマリンクを付ける。
+ * 全体を読めるようパーマリンクを付ける。対象の URL が長くて収まらなければ、代わりにパーマリンクを使う。
  */
 export function compose(item: SyndicationItem, limits: TextLimits, omitted = false): Segment[] {
-  const { body, title, link } = parts(item)
+  const { link } = parts(item)
+  for (const target of new Set([link, link && item.url])) {
+    const text = composeWith(item, target, limits, omitted)
+    if (fit(text, limits).complete) return text
+  }
+  return [{ text: item.url, link: item.url }]
+}
+
+function composeWith(item: SyndicationItem, link: string | undefined, limits: TextLimits, omitted: boolean): Segment[] {
+  const { body, title } = parts(item)
   const content = linkify(body).map((segment) => shorten(segment, limits))
   const footerLink = link === undefined ? [] : [shorten({ text: link, link }, limits)]
   const footer = (heading: string | undefined): Segment[] =>
     heading ? [{ text: footerLink.length ? `${heading}\n` : heading }, ...footerLink] : footerLink
   const permalink: Segment[] =
     item.url === link ? [] : [...(content.length ? [{ text: '\n' }] : []), { text: item.url, link: item.url }]
+  const extra = omitted ? permalink : []
 
-  const full = join([...content, ...(omitted ? permalink : [])], footer(title))
+  const full = join([...content, ...extra], footer(title))
   if (fit(full, limits).complete) return full
 
-  const third = { graphemes: limits.graphemes / 3, bytes: limits.bytes / 3 }
-  const heading = title && cut(title, content.length ? third : remaining(limits, [{ text: '\n' }, ...footerLink]))
-  if (content.length === 0) return footer(heading)
+  if (content.length === 0) return join(extra, footer(title && cut(title, remaining(limits, join(extra, [{ text: '\n' }, ...footerLink])))))
+  const heading = title && cut(title, { graphemes: limits.graphemes / 3, bytes: limits.bytes / 3 })
   const ending = join([{ text: ELLIPSIS }, ...permalink], footer(heading))
   const kept = trimEnd(fit(content, remaining(limits, ending)).segments)
   return [...kept, ...ending]

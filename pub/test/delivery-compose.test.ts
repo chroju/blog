@@ -3,9 +3,7 @@ import { describe, test } from 'node:test'
 import { cardOf, compose, linkFacets, linkify, plainText } from '../src/delivery/compose.ts'
 import { parseRetryAfter, send } from '../src/delivery/http.ts'
 import { shrinkImage } from '../src/delivery/photos.ts'
-import { tidTime } from '../src/delivery/store.ts'
 import { DeliveryError, type SyndicationItem } from '../src/delivery/types.ts'
-import { newTid } from '../src/tid.ts'
 import type { PostProperties, PostType } from '../src/types.ts'
 import { mockNetwork } from './helper.ts'
 
@@ -98,6 +96,23 @@ describe('文面', () => {
   })
 })
 
+test('対象の URL が長くて収まらなければパーマリンクを使い、どの上限でも超えない', () => {
+  const link = `https://example.com/${'a'.repeat(300)}`
+  const limits = (max: number) => ({ graphemes: max, bytes: Infinity, shortenLinks: false })
+  const item = post('bookmark', { content: ['感想'], 'bookmark-of': cite({ name: ['題'], url: [link] }) })
+  assert.equal(plainText(compose(item, limits(200))), `感想\n\n題\n${PERMALINK}`)
+  for (const content of [undefined, '感'.repeat(400)]) {
+    for (const omitted of [false, true]) {
+      const long = post('bookmark', { ...(content && { content: [content] as [string] }), 'bookmark-of': cite({ name: ['題'.repeat(400)], url: [link] }) })
+      for (let max = PERMALINK.length; max <= 900; max++) {
+        const text = plainText(compose(long, limits(max), omitted))
+        assert.ok(graphemes(text) <= max, `${max}: ${graphemes(text)}`)
+        assert.ok(text.includes(PERMALINK) || text.includes(link))
+      }
+    }
+  }
+})
+
 describe('リンク', () => {
   test('日本語に続くリンクの位置を UTF-8 のバイト数で表す', () => {
     const segments = compose(note('日本語😀 https://example.com/a?b=1を見て（https://example.org/x_(y)）。'), BLUESKY)
@@ -112,6 +127,27 @@ describe('リンク', () => {
   test('文末の記号と閉じ括弧を含めない', () => {
     const links = (text: string) => linkify(text).flatMap(({ link }) => link ?? [])
     assert.deepEqual(links('(see https://example.com/a). http://example.com!? https:// x'), ['https://example.com/a', 'http://example.com'])
+  })
+
+  test('ホスト名のない URL はリンクにしない', () => {
+    for (const text of ['https:///foo', 'http://?a', 'https://#x', 'https://', 'https://.example/']) {
+      assert.deepEqual(linkify(text).filter(({ link }) => link), [], text)
+    }
+  })
+
+  test('括弧は対応する組を数えて、余分な閉じ括弧だけを外す', () => {
+    const link = (text: string) => linkify(text)[0]!.link
+    assert.equal(link('https://example.com/a_(b))'), 'https://example.com/a_(b)')
+    assert.equal(link('https://example.com/a_(b)_(c)).'), 'https://example.com/a_(b)_(c)')
+    assert.equal(link('https://example.com/a[1]].'), 'https://example.com/a[1]')
+    assert.equal(link('https://example.com/a)b'), 'https://example.com/a)b')
+  })
+
+  test('記号が長く続いても短時間で終わる', () => {
+    const started = performance.now()
+    for (const tail of [')', '.', ']', '(', ').']) linkify(`https://example.com/${tail.repeat(500_000 / tail.length)}`)
+    // 1文字ずつ文字列を作り直す実装では数秒かかる
+    assert.ok(performance.now() - started < 500)
   })
 
   test('長い URL は Bluesky でだけ表示を縮め、リンク先は変えない', () => {
@@ -160,6 +196,16 @@ describe('要求', () => {
     await assert.rejects(send('X', 'https://example.com/', {}, options), { message: 'X: 通信に失敗しました', uncertain: true })
   })
 
+  test('転送を追わず、転送先に認証情報を渡さない', async () => {
+    let redirect: string | undefined
+    network.respond((_url, init) => {
+      redirect = init.redirect
+      return new Response(null, { status: 302, headers: { Location: 'https://other.example/' } })
+    })
+    assert.equal((await send('X', 'https://example.com/', {}, { signal: AbortSignal.timeout(5_000) })).status, 302)
+    assert.equal(redirect, 'manual')
+  })
+
   test('期限を過ぎていれば送らない', async () => {
     network.respond(() => new Response('{}'))
     await assert.rejects(send('X', 'https://example.com/', {}, { signal: AbortSignal.abort(), creates: true }), { uncertain: false })
@@ -181,7 +227,3 @@ test('どの設定でも収まらない画像は恒久的なエラーにする',
   await assert.rejects(shrinkImage(images([...sizes]), new Uint8Array(1000), 50, signal), { kind: 'permanent', message: /50 バイト以下に縮小/ })
 })
 
-test('TID から発行時刻を求める', () => {
-  const now = Date.now() + 60_000
-  assert.ok(Math.abs(tidTime(newTid(now)) - now) < 1)
-})

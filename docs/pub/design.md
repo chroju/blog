@@ -78,7 +78,7 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 ### 更新・削除
 
 - JSON の `replace` / `add` / `delete` に対応します。同じプロパティへの操作の重複は 400。更新後も作成時と同じ検証を行い、種別は再判定します。URL は変わりません。削除済みの投稿の更新は 400。
-- 自動取得したタイトルは、後から指定された `name` で置き換えます。`h-cite` などで利用者が指定済みのタイトルは置き換えないので、変更するには `h-cite` ごと置き換えます。
+- 自動取得したタイトルと、トップレベルの `name` から付いたタイトルは、後から指定された `name` で置き換えます。`h-cite` の中で指定されたタイトルは独立したものとして置き換えないので、変更するには `h-cite` ごと置き換えます。
 - 更新時に `mp-syndicate-to` を指定すると、まだ配信していない配信先だけに配信を追加します。
 - 削除は論理削除で、`undelete` で戻せます。未完了の配信は取り消します。送信中の配信は、SNS での ID を記録できるよう、結果が出るまで残します。
 - `undelete` は取り消した配信を再開しません。再開するには、更新で `mp-syndicate-to` を指定し直します。
@@ -117,7 +117,7 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 ## データモデル
 
 ```sql
-posts(id PK, type, properties JSON, published TEXT, published_at INTEGER, created_at, updated_at, deleted_at, idempotency_key UNIQUE NULL, revision, fetched_name NULL)
+posts(id PK, type, properties JSON, published TEXT, published_at INTEGER, created_at, updated_at, deleted_at, idempotency_key UNIQUE NULL, revision, derived_name NULL)
 announcements(id PK, url UNIQUE, title, summary, created_at)
 deliveries(id PK, source_type 'post'|'announcement', source_id, target, status, payload JSON NULL, remote_key, attempts, next_attempt_at, lease_until, first_attempt_at, uncertain, last_error, remote_id, remote_url, created_at, updated_at, UNIQUE(source_type, source_id, target))
 delivery_attempts(id PK, delivery_id, started_at, finished_at, outcome, error)
@@ -128,7 +128,7 @@ service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション
 時刻は UNIX ミリ秒です。`published` は指定された文字列をオフセット付きのまま残します。日付ごとの表示は日本時間を基準にします。並び順は `published_at DESC, id DESC` です。
 
 - `revision` は変更のたびに変わる一意な値です。同時に行われた変更の一方だけを成功させます。
-- `fetched_name` は、タイトルを自動取得したプロパティ（`bookmark-of` など）です。API では返しません。
+- `derived_name` は、`h-cite` の中で指定されていないタイトル（自動取得したものと、トップレベルの `name` から付いたもの）を持つプロパティ（`bookmark-of` など）です。API では返しません。
 - ID が既存の行や画像と衝突したら、既存のものには触れず、別の ID で保存し直します。
 - 投稿の保存に失敗したら、投稿がないことを確かめてから、一緒に送られた画像を消します。確かめられなければ残します。
 
@@ -138,7 +138,9 @@ service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション
 - 投稿と配信行は同じ `batch()` で保存します。配信の結果が投稿に影響することはありません。
 - 配信処理は、条件付き UPDATE で行を確保（`lease_until` 5分）してから外部へ送ります。リースが切れた行は結果不明（`uncertain`）として再試行します。
 - 再試行は 15分、30分、1時間、2時間の間隔で、合計5回まで。Cron の実行時刻のずれで1周期遅れないよう、予定は1分早めます。`Retry-After` があれば従います（最長24時間）。400 などの恒久的なエラーは直ちに `failed` にします。
-- 1回の実行で処理するのは3件まで。無料枠の外部への要求（50件）に収めるためで、残りは次の Cron が処理します。
+- 1回の実行で処理するのは3件まで。無料枠の外部への要求（50件）に収めるためで、残りは次の Cron が処理します。滞っている配信先に占められないよう、配信先の間で均等に分け、それぞれ期限の古い順に選びます。
+- 最初の試行は、タイトルを補った後に `waitUntil` が行います。Cron は、受け付けてから1分以内のまだ試していない行には触れません。
+- 投稿が削除されていないことを、行を確保するときと、SNS に投稿を作る直前に確かめます。削除されていれば送らずに `canceled` にします。
 - 失敗は構造化ログ（`console.error`）と `/pub/deliveries?status=failed` で把握できます。`/pub/deliveries` は、元の投稿や記事の URL と題も返します。
 
 ### アダプター
@@ -153,13 +155,16 @@ interface SyndicationAdapter {
 }
 ```
 
-エラーは `DeliveryError(kind: 'retryable' | 'permanent', { uncertain, retryAfter })` で表します。認証情報が設定されていない配信先は、`syndicate-to` に出しません。
+エラーは `DeliveryError(kind: 'retryable' | 'permanent', { uncertain, retryAfter, rotateKey, resolved })` で表します。`rotateKey` は次に新しいキーで送ること、`resolved` は以前の結果不明の試行も届いていないと確認できたことを示します。アダプターは、SNS に投稿を作る直前に `ctx.confirm()` を呼び、投稿が削除されていないことを確かめます。認証情報が設定されていない配信先は、`syndicate-to` に出しません。
 
 ### 重複防止
 
 - 投稿単位: `Idempotency-Key`。通知単位: 正規化した URL の一意制約。配信単位: `(source, target)` の一意制約とリース。
 - Bluesky: rkey（TID）と `createdAt` を最初の試行前に保存し、`putRecord` を `swapRecord: null` で呼びます。`InvalidSwap` なら `getRecord` で既存の投稿を確認して成功とします。
-- Pleroma: `Idempotency-Key` を送ります（既定の保持は6時間）。明確に拒否された後は新しいキーを使い、結果不明の後は同じキーを使います。結果不明のまま5時間を超えて再試行するときは、先に自分の最近の投稿を照合します。最初の試行の時刻までさかのぼれず、投稿済みか確認できなければ `failed` にします。
+- Pleroma: `Idempotency-Key` を送ります（既定の保持は6時間）。明確に拒否された後は新しいキーを使い、結果不明の後は同じキーを使います。キーの記憶は Pleroma のメモリ上にあり、再起動で失われます。そのため、結果不明の後は必ず、送る前に自分の最近の投稿を照合します。
+  - 最初の試行以降に作られ、本文、画像の枚数、代替テキストが一致し、ほかの配信のものとして記録されていない投稿を、この配信の投稿とみなします。
+  - 候補が複数ある、同じ内容で結果不明の配信がほかにある、本文も代替テキストもなく見分けられない、最初の試行の時刻までさかのぼれない、のいずれかなら、重複も取り違えも防ぐため `failed` にします。再試行しても同じ結果になるため、SNS 側を見て判断します。
+  - 照合のため、トークンには投稿の権限に加えて `read:accounts` と `read:statuses` が必要です。
 
 ### SNS での表示
 
