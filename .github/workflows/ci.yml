@@ -26,6 +26,26 @@ jobs:
       # OGP画像を基準画像と比較し、satori等の更新によるレイアウト崩れを検知する
       - run: node src/check-og.ts
 
+  # Pub（別の Worker）の検証。ブログの失敗と見分けられるようジョブを分ける
+  pub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run pub:check
+
+      - run: npm run pub:test
+
+      # 設定とバンドルの検証だけを行い、Cloudflare には接続しない
+      - run: npx wrangler deploy --dry-run -c pub/wrangler.jsonc
+
   preview:
     runs-on: ubuntu-latest
     permissions:
