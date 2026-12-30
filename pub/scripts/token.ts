@@ -124,7 +124,9 @@ function wrangler(args: string[], input?: string) {
 
 function wranglerError(result: ReturnType<typeof wrangler>): UsageError {
   return new UsageError(`${result.stdout}${result.stderr}
-Cloudflare に接続できませんでした。ログインしていなければ npx wrangler login を実行してから、やり直してください。`)
+wrangler の実行に失敗しました。原因は上の表示にあります。
+- ログインしていなければ、npx wrangler login を実行してからやり直してください。
+- 複数のアカウントが表示されたら、環境変数 CLOUDFLARE_ACCOUNT_ID にブログのアカウント ID を設定してください。`)
 }
 
 if (process.argv[1] === import.meta.filename) {
