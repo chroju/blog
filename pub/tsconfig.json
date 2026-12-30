@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    // Workers には Node.js の API がないため、node の型は読み込まない
+    "types": ["./worker-configuration.d.ts"]
+  },
+  "include": ["src/**/*.ts"]
+}

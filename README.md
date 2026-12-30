@@ -80,6 +80,22 @@ npx textlint posts/<file>.md
 
 main ブランチへの push で GitHub Actions が `npm run build` → `wrangler deploy` を実行し、Cloudflare Workers (static assets) へデプロイする。
 
+## Pub
+
+`https://chroju.dev/pub` で公開する、読んだ記事や短文などの記録。[Micropub](https://www.w3.org/TR/micropub/) で投稿し、Bluesky と Pleroma へ配信できる。ブログとは別の Worker（`pub/`）で動き、D1 と R2 を使う。
+
+- [使い方](docs/pub/usage.md)（curl、ユーザースクリプト、Android、更新通知）
+- [デプロイと運用](docs/pub/deploy.md)
+- [設計](docs/pub/design.md)、[設計判断](docs/pub/decisions.md)、[Micropub の対応状況](docs/pub/micropub-conformance.md)
+
+```bash
+npm run pub:dev    # ローカルで起動（D1、R2、Images もローカルで動く）
+npm run pub:check  # 型検査
+npm run pub:test   # テスト（外部の SNS には接続しない）
+```
+
+デプロイは GitHub Actions の「Deploy Pub」を手動で実行する。`main` への push では行わない。
+
 ## Dependency Updates
 
 Renovate runs every Friday and auto-merges minor/patch updates and devDependency updates.

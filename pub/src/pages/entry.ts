@@ -1,0 +1,118 @@
+import { type Raw, html, raw } from '../../../src/templates/html.ts'
+import { site } from '../../../src/config.ts'
+import { type MediaRecord, getMedia, listDeliveriesBySource } from '../db.ts'
+import type { Env } from '../env.ts'
+import { isTid } from '../tid.ts'
+import { type Delivery, type Post, citeOf, mediaUrl } from '../types.ts'
+import { japanTime, paragraphs, photosOf, safeUrl, sourceOf, titleOf, truncate } from './text.ts'
+
+/** 一覧に表示する本文の上限 */
+export const MAX_LIST_CONTENT = 1_000
+
+/** ロゴのパスは simple-icons（CC0） */
+const ICONS: Record<string, { name: string; svg: Raw }> = {
+  bluesky: {
+    name: 'Bluesky',
+    svg: icon('M5.202 2.857C7.954 4.922 10.913 9.11 12 11.358c1.087-2.247 4.046-6.436 6.798-8.501C20.783 1.366 24 .213 24 3.883c0 .732-.42 6.156-.667 7.037-.856 3.061-3.978 3.842-6.755 3.37 4.854.826 6.089 3.562 3.422 6.299-5.065 5.196-7.28-1.304-7.847-2.97-.104-.305-.152-.448-.153-.327 0-.121-.05.022-.153.327-.568 1.666-2.782 8.166-7.847 2.97-2.667-2.737-1.432-5.473 3.422-6.3-2.777.473-5.899-.308-6.755-3.369C.42 10.04 0 4.615 0 3.883c0-3.67 3.217-2.517 5.202-1.026'),
+  },
+  pleroma: {
+    name: 'Pleroma',
+    svg: icon('M6.36 0A1.868 1.868 0 004.49 1.868V24h5.964V0zm7.113 0v12h4.168a1.868 1.868 0 001.868-1.868V0zm0 18.036V24h4.168a1.868 1.868 0 001.868-1.868v-4.096Z'),
+  },
+}
+
+function icon(path: string): Raw {
+  return raw(html`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`)
+}
+
+/** 投稿の表示に要る、ほかのテーブルの値 */
+export interface Related {
+  deliveries: Map<string, Delivery[]>
+  media: Map<string, MediaRecord>
+}
+
+/** 投稿の件数によらず、配信と画像を1回ずつの問い合わせで引く */
+export async function loadRelated(env: Env, posts: Post[]): Promise<Related> {
+  const mediaIds = posts.flatMap((post) => photosOf(post).flatMap(({ url }) => ownMediaId(env, url) ?? []))
+  const [deliveries, media] = await Promise.all([
+    listDeliveriesBySource(env.DB, 'post', posts.map((post) => post.id)),
+    getMedia(env.DB, mediaIds),
+  ])
+  return {
+    deliveries: Map.groupBy(
+      deliveries.filter((delivery) => delivery.status === 'succeeded' && safeUrl(delivery.remoteUrl ?? undefined)),
+      (delivery) => delivery.sourceId
+    ),
+    media: new Map(media.map((record) => [record.id, record])),
+  }
+}
+
+/** Pub に保存した画像なら、その ID */
+export function ownMediaId(env: Env, url: string): string | undefined {
+  const prefix = mediaUrl(env.BASE_URL, '')
+  const id = url.startsWith(prefix) ? url.slice(prefix.length) : ''
+  return isTid(id) ? id : undefined
+}
+
+/** 一覧の1件分の中身。個別ページでは見出しと日付の表し方だけが変わる */
+export function entryBody(post: Post, env: Env, related: Related, single = false): Raw {
+  const { iso, date, time } = japanTime(post)
+  const { text: content, truncated } = truncate(post.properties.content?.[0] ?? '', single ? Infinity : MAX_LIST_CONTENT)
+  const ownName = citeOf(post) && post.properties.name?.[0]
+  // 題のない投稿では、本文が題を兼ねる
+  const contentClass = titleOf(post) ? 'e-content' : 'p-name e-content'
+  return raw(html`${title(post, single)}
+${photos(post, env, related, single)}
+${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
+${content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)}
+${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを読む</a></p>`)}
+<p class="pub-meta"><span>${sourceOf(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
+}
+
+function title(post: Post, single: boolean): Raw | undefined {
+  const text = titleOf(post)
+  if (!text) return undefined
+  const tag = raw(single ? 'h1' : 'p')
+  const cite = citeOf(post)?.properties
+  if (!cite) return raw(html`<${tag} class="pub-title p-name">${text}</${tag}>`)
+  const url = safeUrl(cite.url?.[0])
+  const nameClass = cite.name && 'p-name'
+  const name = url
+    ? html`<a class="${nameClass} u-url" href="${url}" rel="noopener">${text}</a>`
+    : html`<span class="${nameClass}">${text}</span>`
+  // 著者は下の行に表示するので、ここでは対象の情報として機械可読にするだけ
+  const author = cite.author && raw(html`<data class="p-author" value="${cite.author[0]}"></data>`)
+  return raw(html`<${tag} class="pub-title u-${post.type}-of h-cite">${raw(name)}${author}</${tag}>`)
+}
+
+function photos(post: Post, env: Env, related: Related, single: boolean): Raw | undefined {
+  const images = photosOf(post).map(({ url, alt }) => {
+    const id = ownMediaId(env, url)
+    if (!id) return raw(html`<img class="u-photo" src="${url}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`)
+    const media = related.media.get(id)
+    const size = media && displaySize(media, single ? 576 : 270)
+    return raw(html`<img class="u-photo" src="/pub/media/${id}" alt="${alt}"${size && raw(html` width="${size.width}" height="${size.height}"`)} loading="lazy">`)
+  })
+  return images.length ? raw(html`<div class="pub-photos">${images}</div>`) : undefined
+}
+
+/** 読み込む前から表示時と同じ領域を確保できるよう、縮めた後の大きさを求める */
+function displaySize({ width, height }: MediaRecord, maxHeight: number): { width: number; height: number } {
+  const scale = Math.min(1, maxHeight / height)
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+}
+
+function syndication({ target, remoteUrl }: Delivery): Raw {
+  const sns = ICONS[target]
+  if (!sns) return raw(html`<a class="u-syndication" href="${remoteUrl}" rel="noopener">${target}</a>`)
+  return raw(
+    html`<a class="pub-icon u-syndication" href="${remoteUrl}" rel="noopener" aria-label="${sns.name} の投稿" title="${sns.name}">${sns.svg}</a>`
+  )
+}
+
+/** 著者は画面に出さず、microformats2 を読むプログラムにだけ伝える */
+export function authorCard(): Raw {
+  return raw(
+    html`<span class="p-author h-card" hidden><data class="p-name" value="${site.author}"></data><data class="u-url" value="${site.url}/"></data><data class="u-photo" value="${site.url}/images/profile.webp"></data></span>`
+  )
+}

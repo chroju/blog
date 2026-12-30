@@ -1,0 +1,31 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "chroju-dev-pub",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-01",
+  // ブログの Worker（Custom Domain）より route が優先される。route の照合は
+  // クエリ文字列も含むため、/pub?type=note に一致するよう末尾を /pub* にする
+  "routes": [{ "pattern": "chroju.dev/pub*", "zone_name": "chroju.dev" }],
+  // 認証付きの API を chroju.dev 以外の URL で公開しない
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "triggers": { "crons": ["*/15 * * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chroju-dev-pub",
+      // PLACEHOLDER: デプロイ前に `wrangler d1 create chroju-dev-pub` が返す ID へ置き換える
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "chroju-dev-pub-media" }],
+  "images": { "binding": "IMAGES" },
+  // Secrets（PUB_TOKENS と SNS の認証情報）は src/env.ts を参照
+  "vars": {
+    "BASE_URL": "https://chroju.dev",
+    "ANNOUNCE_HOSTS": ["chroju.dev", "chroju.hatenablog.jp"],
+    "ANNOUNCE_TARGETS": ["bluesky", "pleroma"]
+  }
+}

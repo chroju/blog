@@ -1,0 +1,98 @@
+import { isRecord } from '../http.ts'
+import { BlueskyClient } from './bluesky-session.ts'
+import { cardOf, compose, linkFacets, plainText } from './compose.ts'
+import { type Reply, errorCode, failure, isOk, isServerFailure } from './http.ts'
+import { type Image, MAX_IMAGES, loadImage, selectImages, shrinkImage } from './photos.ts'
+import { type DeliveryContext, DeliveryError, type SyndicationAdapter } from './types.ts'
+
+const COLLECTION = 'app.bsky.feed.post'
+const LIMITS = { graphemes: 300, bytes: 3000, shortenLinks: true }
+const MAX_IMAGE_BYTES = 2_000_000
+
+interface Payload {
+  record: Record<string, unknown>
+  /** 未参照の blob は PDS から消えるため、試行のたびにアップロードして record に加える */
+  images: Image[]
+}
+
+/**
+ * rkey と record を固定し、putRecord の swapRecord: null で「なければ作る」にする。
+ * 届いたか分からない場合に何度送り直しても、投稿は1つにしかならない。
+ */
+export const bluesky: SyndicationAdapter = {
+  uid: 'bluesky',
+  name: 'Bluesky',
+
+  async prepare(item, { env }): Promise<Payload> {
+    const { images, omitted } = await selectImages(item, env, MAX_IMAGES)
+    const segments = compose(item, LIMITS, omitted)
+    const facets = linkFacets(segments)
+    // 画像とカードは同時に付けられない。カードの URL は本文にもあるので、画像を優先する
+    const card = images.length ? undefined : cardOf(item)
+    return {
+      record: {
+        $type: COLLECTION,
+        text: plainText(segments),
+        createdAt: new Date().toISOString(),
+        ...(facets.length && { facets }),
+        ...(card && { embed: { $type: 'app.bsky.embed.external', external: card } }),
+      },
+      images,
+    }
+  },
+
+  async deliver(payload, ctx) {
+    const { record, images } = payload as Payload
+    const client = new BlueskyClient(ctx.env, ctx.signal)
+    const did = await client.did()
+    const rkey = ctx.delivery.remoteKey!
+    const posted = { id: `at://${did}/${COLLECTION}/${rkey}`, url: `https://bsky.app/profile/${did}/post/${rkey}` }
+
+    // 届いていれば、画像を送り直さずに終える
+    if (ctx.delivery.uncertain && (await exists(client, did, rkey))) return posted
+
+    const embed = images.length ? { embed: { $type: 'app.bsky.embed.images', images: await uploadImages(client, images, ctx) } } : {}
+    await ctx.confirm()
+    const reply = await client.call(
+      'com.atproto.repo.putRecord',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: did, collection: COLLECTION, rkey, swapRecord: null, record: { ...record, ...embed } }),
+      },
+      { creates: true }
+    )
+    if (isOk(reply)) return posted
+    // 同じ rkey の投稿が既にある。画像の再変換などで内容が一致しなかっただけなので、成功とみなす
+    if (errorCode(reply) === 'InvalidSwap' && (await exists(client, did, rkey, true))) return posted
+    const uncertain = isServerFailure(reply) || errorCode(reply) === 'InvalidSwap'
+    // 結果不明だった場合は上で投稿がないことを確かめているので、拒否されれば届いていないと分かる
+    throw failure('Bluesky putRecord', reply, { uncertain, resolved: !uncertain })
+  },
+}
+
+async function exists(client: BlueskyClient, did: string, rkey: string, uncertain = false): Promise<boolean> {
+  const query = new URLSearchParams({ repo: did, collection: COLLECTION, rkey })
+  const reply = await client.call(`com.atproto.repo.getRecord?${query}`, { method: 'GET' }, { creates: uncertain })
+  if (isOk(reply)) return true
+  if (errorCode(reply) === 'RecordNotFound') return false
+  throw failure('Bluesky getRecord', reply, { uncertain })
+}
+
+async function uploadImages(client: BlueskyClient, images: Image[], { env, signal }: DeliveryContext): Promise<unknown[]> {
+  const uploaded: unknown[] = []
+  // メモリに載せる画像を1枚ずつにするため、並列にしない
+  for (const { id, alt, width, height } of images) {
+    const bytes = await shrinkImage(env.IMAGES, await loadImage(env, id, signal), MAX_IMAGE_BYTES, signal)
+    const reply = await client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: bytes })
+    if (!isOk(reply)) throw failure('Bluesky uploadBlob', reply)
+    uploaded.push({ image: blobOf(reply), alt, aspectRatio: { width, height } })
+  }
+  return uploaded
+}
+
+function blobOf({ body }: Reply): Record<string, unknown> {
+  const blob = isRecord(body) ? body.blob : undefined
+  if (!isRecord(blob)) throw new DeliveryError('retryable', 'Bluesky uploadBlob の応答が不正です')
+  return blob
+}

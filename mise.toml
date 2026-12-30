@@ -17,6 +17,18 @@ run = "node src/check.ts"
 description = "Serve the built site without rebuilding"
 run = "node src/dev.ts --serve-only"
 
+[tasks."pub:dev"]
+description = "Start Pub locally (local D1, R2 and Images)"
+run = "npm run pub:dev"
+
+[tasks."pub:check"]
+description = "Type-check Pub"
+run = "npm run pub:check"
+
+[tasks."pub:test"]
+description = "Test Pub"
+run = "npm run pub:test"
+
 [tasks.new-post]
 description = "Scaffold posts/<slug>.md"
 usage = "arg \"<slug>\""

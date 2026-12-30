@@ -7,7 +7,11 @@
     "dev": "node src/dev.ts",
     "build": "node src/build.ts",
     "check": "node src/check.ts",
-    "preview": "node src/dev.ts --serve-only"
+    "preview": "node src/dev.ts --serve-only",
+    "pub:types": "wrangler types pub/worker-configuration.d.ts -c pub/wrangler.jsonc --strict-vars=false",
+    "pub:dev": "wrangler d1 migrations apply DB --local -c pub/wrangler.jsonc && wrangler dev -c pub/wrangler.jsonc",
+    "pub:check": "npm run pub:types && tsc -p pub && tsc -p pub/test",
+    "pub:test": "node --test \"pub/test/**/*.test.ts\""
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
