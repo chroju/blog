@@ -5,7 +5,7 @@ export const MAX_IMAGE_BYTES = 20_000_000
 const MAX_EDGE = 2048
 
 export interface ProcessedImage {
-  bytes: Uint8Array
+  bytes: Uint8Array<ArrayBuffer>
   contentType: 'image/webp'
   width: number
   height: number
@@ -15,19 +15,15 @@ function ascii(bytes: Uint8Array, start: number, end: number): string {
   return String.fromCharCode(...bytes.subarray(start, end))
 }
 
-/** 申告された MIME は信用せず、先頭のバイト列で形式を判定する。SVG など許可しない形式は null */
+/**
+ * 申告された MIME は信用せず、先頭のバイト列で形式を判定する。許可しない形式は null。
+ * AVIF の入力は Images の Enterprise プランに限られるため、受け付けない。
+ */
 export function detectImageType(bytes: Uint8Array): string | null {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
   if (ascii(bytes, 0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png'
   if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 12) === 'WEBP') return 'image/webp'
   if (/^GIF8[79]a$/.test(ascii(bytes, 0, 6))) return 'image/gif'
-  if (ascii(bytes, 4, 8) === 'ftyp') {
-    const end = Math.min(new DataView(bytes.buffer, bytes.byteOffset).getUint32(0), bytes.length, 128)
-    // 8〜12 が主ブランド、16 以降が互換ブランド
-    for (let i = 8; i + 4 <= end; i += 4) {
-      if (i !== 12 && /^avi[fs]$/.test(ascii(bytes, i, i + 4))) return 'image/avif'
-    }
-  }
   return null
 }
 
@@ -39,7 +35,7 @@ const VP8X_EXIF_AND_XMP = 0x08 | 0x04
  * Images は WebP の出力にも EXIF の著作権情報や C2PA を残し、binding には metadata の指定がない。
  * さらに変換が不要と判断した画像は元のまま返すため、位置情報が残らないことをここで保証する。
  */
-export function stripWebpMetadata(bytes: Uint8Array): Uint8Array {
+export function stripWebpMetadata(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const kept: Uint8Array[] = []
   let size = 4
@@ -78,7 +74,7 @@ function stream(bytes: Uint8Array): ReadableStream<Uint8Array> {
 export async function processImage(images: ImagesBinding, file: File): Promise<ProcessedImage> {
   if (file.size > MAX_IMAGE_BYTES) throw new HttpError(413, 'invalid_request', '画像は 20 MB までです')
   const input = new Uint8Array(await file.arrayBuffer())
-  if (!detectImageType(input)) throw badRequest('画像は JPEG、PNG、WebP、GIF、AVIF のいずれかにしてください')
+  if (!detectImageType(input)) throw badRequest('対応していない形式です。画像は JPEG、PNG、WebP、GIF のいずれかにしてください')
 
   try {
     const result = await images

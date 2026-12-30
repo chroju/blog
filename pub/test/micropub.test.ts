@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { createPost, getPost, updatePost } from '../src/db.ts'
+import { normalizePost } from '../src/micropub/normalize.ts'
+import { newTid } from '../src/tid.ts'
 import { TOKEN, assertError, idOf, location, mockNetwork, startPub } from './helper.ts'
 
 mockNetwork()
@@ -144,6 +147,19 @@ describe('作成', () => {
     'https://example.com/?X-Amz-Signature=x',
     'https://example.com/?X%2DAmz%2DCredential=x',
     'https://example.com/#access_token=x&state=1',
+    'https://example.com/#access_token=x?y',
+    'https://example.com/#/callback?token=x',
+    'https://example.com/?to\u200bken=x',
+    '\u200bjavascript:alert(1)',
+    'https://example.com/?next=https%3A%2F%2Fexample.org%2F%3Ftoken%3Dx',
+    'https://example.com/?next=%2Fcallback%3Ftoken%3Dx',
+    'https://example.com/?next=https%3A%2F%2Fu%3Ap%40example.org%2F',
+    'https://example.com/?authorization=x',
+    'https://example.com/?private_key=x',
+    'https://example.com/?passphrase=x',
+    'https://example.com/?session=x',
+    'https://example.com/?sessionid=x',
+    'https://example.com/?code=x&state=y',
   ]) {
     test(`URL を拒否: ${url}`, async () => {
       await assertError(await pub.create({ 'bookmark-of': [url] }), 400)
@@ -153,6 +169,74 @@ describe('作成', () => {
 
   test('見出しへのリンクは認証情報とみなさない', async () => {
     await pub.created({ 'bookmark-of': ['https://example.com/docs#access-token'] })
+  })
+
+  test('公開する文章の中の認証情報も拒否し、項目名だけを知らせる', async () => {
+    const url = 'https://example.com/?token=s3cret'
+    const mark = { type: ['h-cite'], properties: { name: [url], url: ['https://example.com/'] } }
+    for (const properties of [
+      { content: [`これを見て ${url} ね`] },
+      { content: ['（https://user:s3cret@example.com/）'] },
+      { content: ['https://exam\u200bple.com/?to\u200bken=s3cret'] },
+      { content: ['x'], name: [url] },
+      { 'bookmark-of': ['https://example.com/'], name: ['example.com/?token=s3cret'] },
+      { 'bookmark-of': [mark] },
+      { 'read-of': ['example.com/path?token=s3cret'] },
+      { 'read-of': ['//example.com/?token=s3cret'] },
+      { 'read-of': ['user:s3cret@example.com/'] },
+      { photo: ['https://example.com/a.jpg'], 'mp-photo-alt': [url] },
+    ] as Record<string, unknown[]>[]) {
+      const response = await pub.create(properties)
+      const body = await response.text()
+      assert.equal(response.status, 400, JSON.stringify(properties))
+      assert.doesNotMatch(body, /s3cret/)
+      assert.match(body, /token|ユーザー名|パスワード/)
+    }
+  })
+
+  test('認証情報ではない似た表記は受け付ける', async () => {
+    for (const properties of [
+      { content: ['token=x を渡す。https://example.com/?key=a&code=b 連絡は a@example.com'] },
+      { content: ['https://example.com/@user と https://example.com/#access-token'] },
+      { 'read-of': ['秘密?'] },
+      { 'read-of': ['example.com/path?page=1'] },
+      { 'bookmark-of': ['https://example.com/?q=token&key=1&next=https%3A%2F%2Fexample.org%2F%3Fa%3D1'] },
+    ] as Record<string, unknown[]>[]) {
+      await pub.created(properties)
+    }
+  })
+
+  test('URL は2048文字まで', async () => {
+    const url = (length: number) => 'https://example.com/'.padEnd(length, 'a')
+    await pub.created({ 'bookmark-of': [url(2048)] })
+    await assertError(await pub.create({ 'bookmark-of': [url(2049)] }), 400)
+    // 保存する形では、日本語の1文字が9文字になる
+    await assertError(await pub.create({ photo: [`https://example.com/${'あ'.repeat(300)}`] }), 400)
+  })
+
+  test('JSON では mp-* を properties の外にも置ける', async () => {
+    const send = (extra: Record<string, unknown>) =>
+      pub.postJson('/pub/micropub', { type: ['h-entry'], properties: { photo: ['https://example.com/a.jpg'] }, ...extra })
+    const url = await location(await send({ 'mp-syndicate-to': 'bluesky', 'mp-photo-alt': ['代替'] }))
+    assert.deepEqual((await pub.deliveriesOf(url)).map((delivery) => delivery.target), ['bluesky'])
+    assert.deepEqual((await pub.source(url)).photo, [{ value: 'https://example.com/a.jpg', alt: '代替' }])
+    await assertError(await send({ 'mp-syndicate-to': ['unknown'] }), 400)
+  })
+
+  test('フォームの角括弧付きの項目を解釈する', async () => {
+    const send = (fields: Record<string, string>) => pub.authed('/pub/micropub', { method: 'POST', body: new URLSearchParams(fields) })
+    assert.deepEqual((await pub.source(await location(await send({ 'content[value]': '本文' })))).content, ['本文'])
+    const listed = await pub.source(await location(await send({ content: 'x', 'category[0]': 'a', 'category[1]': 'b' })))
+    assert.deepEqual(listed.category, ['a', 'b'])
+    for (const fields of [
+      { 'content[html]': '<b>x</b>' },
+      { 'content[html]': '<b>x</b>', 'content[value]': 'x' },
+      { 'bookmark-of': 'https://example.com/', 'content[html]': '<b>x</b>' },
+      { 'content[value]': 'x', content: 'y' },
+      { content: 'x', 'content[0][html]': 'y' },
+    ]) {
+      await assertError(await send(fields as unknown as Record<string, string>), 400)
+    }
   })
 
   test('不正なボディは 400', async () => {
@@ -279,6 +363,32 @@ describe('更新', () => {
   })
 })
 
+describe('保存の競合', () => {
+  const now = Date.now()
+  const note = (content: string) => normalizePost(new Map([['content', [content]]]), '2026-01-01T00:00:00Z')
+
+  test('ID が衝突したら別の ID で保存し、既存の投稿と配信行に触れない', async () => {
+    const first = await createPost(pub.db, note('先'), { targets: [], now })
+    const ids = [first.id, first.id, newTid()]
+    const second = await createPost(pub.db, note('後'), { targets: ['bluesky'], now, idempotencyKey: 'collision', nextId: () => ids.shift()! })
+    assert.equal(second.created, true)
+    assert.notEqual(second.id, first.id)
+    assert.deepEqual((await getPost(pub.db, first.id))!.properties.content, ['先'])
+    assert.deepEqual(await pub.deliveriesOf(first.id), [])
+    assert.equal((await pub.deliveriesOf(second.id)).length, 1)
+  })
+
+  test('同じミリ秒の更新で負けた側は、配信行を追加しない', async () => {
+    const { id } = await createPost(pub.db, note('元'), { targets: [], now })
+    const current = (await getPost(pub.db, id))!
+    const options = { fetchedName: null, now }
+    assert.equal((await updatePost(pub.db, current, note('勝ち'), options)).updated, true)
+    assert.deepEqual(await updatePost(pub.db, current, note('負け'), { ...options, targets: ['bluesky'] }), { updated: false, deliveryIds: [] })
+    assert.deepEqual((await getPost(pub.db, id))!.properties.content, ['勝ち'])
+    assert.deepEqual(await pub.deliveriesOf(id), [])
+  })
+})
+
 describe('削除', () => {
   test('410 になり、一覧から消え、undelete で戻る', async () => {
     const url = await pub.created({ content: ['消える投稿'], category: ['消えるタグ'], 'mp-syndicate-to': ['bluesky', 'pleroma'] })
@@ -348,6 +458,19 @@ describe('問い合わせ', () => {
     assert.equal(first.paging.before, idOf(urls[2]!))
     const second = await query(`q=source&limit=1&before=${first.paging.before}`)
     assert.deepEqual(second.items[0].properties.url, [urls[1]])
+  })
+
+  test('同じ日時の投稿も、重複や漏れなくページ送りできる', async () => {
+    const urls: string[] = []
+    for (let i = 0; i < 5; i++) urls.push(await pub.created({ content: [`同時刻${i}`], published: ['2098-01-01T00:00:00Z'], category: ['same'] }))
+    const seen: string[] = []
+    let before = idOf(await pub.created({ content: ['直前'], published: ['2098-01-01T00:00:01Z'] }))
+    for (let page = 0; page < 3; page++) {
+      const { items, paging } = await query(`q=source&limit=2&before=${before}`)
+      seen.push(...items.map((item: any) => item.properties.url[0]))
+      before = paging.before
+    }
+    assert.deepEqual(seen.slice(0, 5), urls.reverse())
   })
 
   test('不正な問い合わせは 400', async () => {

@@ -13,11 +13,11 @@ import {
 } from '../db.ts'
 import { configuredTargets } from '../delivery/index.ts'
 import type { Env } from '../env.ts'
-import { type Body, HttpError, badRequest, json, parseLimit, singleField } from '../http.ts'
-import { discardImages, storeImage } from '../media.ts'
+import { type Body, HttpError, badRequest, isRecord, json, parseLimit, singleField } from '../http.ts'
+import { discardImages, discardUnusedImages, storeImage } from '../media.ts'
 import { parseTargets } from '../targets.ts'
 import { isTid, newTid } from '../tid.ts'
-import { POST_TYPES, type Post, type PostProperties, type PostType, citeOf, mediaUrl, postUrl } from '../types.ts'
+import { POST_TYPES, type Post, type PostProperties, type PostType, type StoredPost, citeOf, mediaUrl, postUrl } from '../types.ts'
 import { type RawProperties, normalizePost, nowInJapan, toRawProperties } from './normalize.ts'
 import { applyUpdate, parseUpdate } from './update.ts'
 
@@ -79,33 +79,71 @@ async function create(request: Request, env: Env, ctx: ExecutionContext, token: 
   const stored: string[] = []
   try {
     for (const { id, file } of uploads) {
-      await storeImage(env, id, file)
-      stored.push(id)
+      const storedId = await storeImage(env, file)
+      stored.push(storedId)
+      replacePhotoUrl(post.properties, mediaUrl(env.BASE_URL, id), mediaUrl(env.BASE_URL, storedId))
     }
+  } catch (error) {
+    await discardImages(env, stored)
+    throw error
+  }
+  try {
     const result = await createPost(env.DB, post, { targets, now, ...(idempotencyKey && { idempotencyKey }) })
     if (result.created) ctx.waitUntil(runBackground(env, { enrichPostId: result.id, deliveryIds: result.deliveryIds }))
     else await discardImages(env, stored)
     return created(result.id)
   } catch (error) {
-    await discardImages(env, stored)
+    await discardUnusedImages(env, stored)
     throw error
   }
+}
+
+function replacePhotoUrl(properties: PostProperties, from: string, to: string): void {
+  properties.photo = properties.photo?.map((photo) => {
+    if (typeof photo === 'string') return photo === from ? to : photo
+    return photo.value === from ? { ...photo, value: to } : photo
+  })
 }
 
 function propertiesFromJson(value: Record<string, unknown>): RawProperties {
   const { type, properties } = value
   if (!Array.isArray(type) || type.length !== 1 || type[0] !== 'h-entry') throw badRequest('type は ["h-entry"] にしてください')
-  if (typeof properties !== 'object' || properties === null || Array.isArray(properties)) throw badRequest('properties が必要です')
-  return toRawProperties(properties as Record<string, unknown>)
+  if (!isRecord(properties)) throw badRequest('properties が必要です')
+  const raw = toRawProperties(properties)
+  // 更新と同じく、命令を properties の外に置くクライアントも受け付ける
+  for (const [key, command] of Object.entries(value)) {
+    if (key.startsWith('mp-')) raw.set(key, [...(raw.get(key) ?? []), ...(Array.isArray(command) ? command : [command])])
+  }
+  return raw
 }
 
 function propertiesFromForm(fields: Map<string, (string | File)[]>): RawProperties {
   const h = fields.get('h')
   if (h && (h.length !== 1 || h[0] !== 'entry')) throw badRequest('h は entry にしてください')
-  return new Map([...fields].filter(([key]) => !FORM_CONTROL_FIELDS.has(key)))
+  const raw: RawProperties = new Map()
+  const objects = new Map<string, Record<string, unknown>>()
+  for (const [key, values] of fields) {
+    if (FORM_CONTROL_FIELDS.has(key)) continue
+    // content[html] のような表記は、JSON の {"html": ...} と同じ1つの値にまとめる
+    const [, name, subkey] = /^([^[\]]+)(?:\[([^[\]]+)\])?$/.exec(key) ?? []
+    if (!name) throw badRequest('フォームの項目名を解釈できません')
+    if (subkey === undefined) {
+      raw.set(name, [...(raw.get(name) ?? []), ...values])
+      continue
+    }
+    if (values.length > 1) throw badRequest(`${key.slice(0, 50)} は1つだけ指定してください`)
+    let object = objects.get(name)
+    if (!object) {
+      object = Object.create(null) as Record<string, unknown>
+      objects.set(name, object)
+      raw.set(name, [...(raw.get(name) ?? []), object])
+    }
+    object[subkey] = values[0]
+  }
+  return raw
 }
 
-/** 直接アップロードされた画像を、これから保存する URL に置き換える */
+/** 直接アップロードされた画像を、仮の URL に置き換える。保存した後に実際の URL へ差し替える */
 function extractUploads(raw: RawProperties, env: Env): { id: string; file: File }[] {
   const uploads: { id: string; file: File }[] = []
   const photos = raw.get('photo')
@@ -148,9 +186,10 @@ async function update(env: Env, ctx: ExecutionContext, token: TokenInfo, body: B
   for (let attempt = 0; attempt < 3; attempt++) {
     const current = await requirePost(env, url)
     if (current.deletedAt !== null) throw badRequest('削除された投稿は更新できません')
-    const next = normalizePost(applyUpdate(current.properties, ops), current.published)
+    const { raw, fetchedName } = applyUpdate(current, ops)
+    const next = normalizePost(raw, current.published)
     await assertOwnMediaExists(env, next.properties)
-    const result = await updatePost(env.DB, current, next, { targets, now: Date.now() })
+    const result = await updatePost(env.DB, current, next, { targets, fetchedName, now: Date.now() })
     deliveryIds.push(...result.deliveryIds)
     if (result.updated) {
       ctx.waitUntil(runBackground(env, { ...(citeOf(next) && { enrichPostId: current.id }), deliveryIds }))
@@ -160,7 +199,7 @@ async function update(env: Env, ctx: ExecutionContext, token: TokenInfo, body: B
   throw new HttpError(409, 'conflict', 'ほかの更新と重なりました。もう一度試してください')
 }
 
-async function requirePost(env: Env, url: string | undefined): Promise<Post> {
+async function requirePost(env: Env, url: string | undefined): Promise<StoredPost> {
   if (!url) throw badRequest('url が必要です')
   const prefix = postUrl(env.BASE_URL, '')
   const id = url.startsWith(prefix) ? url.slice(prefix.length) : ''

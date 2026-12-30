@@ -1,5 +1,5 @@
 import { authenticateBody, requireScope } from './auth.ts'
-import { deleteMediaRecords, insertMedia } from './db.ts'
+import { deleteMediaRecords, insertMedia, isMediaReferenced } from './db.ts'
 import type { Env } from './env.ts'
 import { HttpError, badRequest, json, logError } from './http.ts'
 import { processImage } from './images.ts'
@@ -12,24 +12,35 @@ function objectKey(id: string): string {
   return `media/${id}`
 }
 
-/** 画像を変換して保存する。失敗したときは何も残さない */
-export async function storeImage(env: Env, id: string, file: File): Promise<void> {
-  const image = await processImage(env.IMAGES, file)
-  await env.MEDIA.put(objectKey(id), image.bytes, { httpMetadata: { contentType: image.contentType } })
-  try {
-    await insertMedia(
-      env.DB,
-      { id, contentType: image.contentType, size: image.bytes.byteLength, width: image.width, height: image.height },
-      Date.now()
-    )
-  } catch (error) {
-    await env.MEDIA.delete(objectKey(id))
-    throw error
+/**
+ * 画像を変換して保存し、ID を返す。失敗したときは何も残さない。
+ * 先に D1 の行で ID を確保し、R2 にも条件付きで書くため、ID が衝突しても既存の画像には触れない。
+ */
+export async function storeImage(
+  env: Pick<Env, 'DB' | 'MEDIA' | 'IMAGES'>,
+  file: File,
+  nextId: () => string = newTid
+): Promise<string> {
+  const { bytes, contentType, width, height } = await processImage(env.IMAGES, file)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const id = nextId()
+    if (!(await insertMedia(env.DB, { id, contentType, size: bytes.byteLength, width, height }, Date.now()))) continue
+    let object: R2Object | null
+    try {
+      object = await env.MEDIA.put(objectKey(id), bytes, { httpMetadata: { contentType }, onlyIf: { etagDoesNotMatch: '*' } })
+    } catch (error) {
+      // 書き込めたかどうか分からない R2 のオブジェクトは、既存の画像の可能性もあるため消さない
+      await deleteMediaRecords(env.DB, [id])
+      throw error
+    }
+    if (object) return id
+    await deleteMediaRecords(env.DB, [id])
   }
+  throw new Error('画像の ID を確保できませんでした')
 }
 
-/** 投稿の保存に至らなかった画像を片づける。失敗しても、公開されない画像が残るだけなので続行する */
-export async function discardImages(env: Env, ids: string[]): Promise<void> {
+/** 投稿に使われないと決まった画像を片づける。失敗しても、使われない画像が残るだけなので続行する */
+export async function discardImages(env: Pick<Env, 'DB' | 'MEDIA'>, ids: string[]): Promise<void> {
   if (ids.length === 0) return
   try {
     await deleteMediaRecords(env.DB, ids)
@@ -37,6 +48,21 @@ export async function discardImages(env: Env, ids: string[]): Promise<void> {
   } catch (error) {
     logError('media.discard', error, { ids })
   }
+}
+
+/**
+ * 投稿の保存がエラーになった後の片づけ。応答が失われただけで保存されていることがあるため、
+ * 投稿がないと確かめられたときだけ消す。
+ */
+export async function discardUnusedImages(env: Pick<Env, 'DB' | 'MEDIA'>, ids: string[]): Promise<void> {
+  if (ids.length === 0) return
+  try {
+    if (await isMediaReferenced(env.DB, ids)) return
+  } catch (error) {
+    logError('media.discard', error, { ids })
+    return
+  }
+  await discardImages(env, ids)
 }
 
 /** POST /pub/media */
@@ -47,9 +73,7 @@ export async function handleMediaUpload(request: Request, env: Env): Promise<Res
   const file = files[0]
   if (files.length !== 1 || !(file instanceof File)) throw badRequest('multipart/form-data の file に画像を1つ指定してください')
 
-  const id = newTid()
-  await storeImage(env, id, file)
-  const url = mediaUrl(env.BASE_URL, id)
+  const url = mediaUrl(env.BASE_URL, await storeImage(env, file))
   return json({ url }, 201, { Location: url })
 }
 
