@@ -57,6 +57,65 @@ describe('保存後の補完', () => {
   })
 })
 
+describe('補完と、利用者の更新や削除との競合', () => {
+  const act = (body: Record<string, unknown>) => pub.postJson('/pub/micropub', body)
+  const rename = (url: string, name: string) => act({ action: 'update', url, replace: { name: [name] } })
+
+  /** タイトルの取得を止めた状態で投稿し、work を行ってから取得を終わらせる */
+  async function duringFetch(path: string, work: (url: string) => Promise<unknown>): Promise<string> {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    network.respond(async () => {
+      await promise
+      return page('<title>取得した題</title>')
+    })
+    const url = await pub.created({ 'bookmark-of': [`https://example.com/${path}`], content: ['元'] })
+    await eventually(async () => network.requests.length, (count) => count > 0)
+    await work(url)
+    resolve()
+    return url
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 300))
+
+  test('取得中に更新しても、両方の変更が残る', async () => {
+    const url = await duringFetch('race-update', (url) => act({ action: 'update', url, replace: { content: ['新'] } }))
+    assert.deepEqual((await enriched(url)).name, ['取得した題'])
+    assert.deepEqual((await pub.source(url)).content, ['新'])
+  })
+
+  test('利用者の name は、補完の前でも後でも優先される', async () => {
+    const early = await duringFetch('name-early', (url) => rename(url, '指定した題'))
+    await settled()
+    assert.deepEqual((await citeOf(early)).name, ['指定した題'])
+
+    network.respond(() => page('<title>取得した題</title>'))
+    const late = await pub.created({ 'bookmark-of': ['https://example.com/name-late'] })
+    await enriched(late)
+    // 関係のない更新を挟んでも、補った題であることを忘れない
+    await act({ action: 'update', url: late, add: { category: ['a'] } })
+    assert.deepEqual((await citeOf(late)).name, ['取得した題'])
+    assert.equal((await rename(late, '指定した題')).status, 204)
+    const source = await pub.source(late)
+    assert.deepEqual(source['bookmark-of'][0].properties, { url: ['https://example.com/name-late'], name: ['指定した題'] })
+    assert.deepEqual(Object.keys(source).sort(), ['bookmark-of', 'category', 'published', 'url'])
+  })
+
+  test('h-cite で指定した題は、name で置き換えない', async () => {
+    const cite = { type: ['h-cite'], properties: { name: ['本来の題'], url: ['https://example.com/explicit'] } }
+    const url = await pub.created({ 'bookmark-of': [cite] })
+    await rename(url, '別名')
+    assert.deepEqual((await citeOf(url)).name, ['本来の題'])
+    assert.deepEqual((await pub.source(url)).name, ['別名'])
+  })
+
+  test('取得中に削除された投稿は変更しない', async () => {
+    const url = await duringFetch('race-delete', (url) => act({ action: 'delete', url }))
+    await settled()
+    assert.equal((await pub.request(new URL(url).pathname)).status, 410)
+    await act({ action: 'undelete', url })
+    assert.equal((await citeOf(url)).name, undefined)
+  })
+})
+
 describe('fetchTitle', () => {
   test('公開ホストへの転送を3回まで追う', async () => {
     network.respond((url, init) => {
@@ -103,6 +162,7 @@ test('extractTitle は壊れた HTML でも短時間で終わる', () => {
   assert.equal(extractTitle('<TITLE lang=ja>\n a \n b </TITLE>'), 'a b')
   assert.equal(extractTitle(`<meta content='it"s > ok' property=og:title><title>x</title>`), 'it"s > ok')
   assert.equal(extractTitle('<title>閉じていない'), null)
+  assert.equal(extractTitle('<title>&toString; &valueOf; &amp;</title>'), '&toString; &valueOf; &')
   const started = performance.now()
   for (const part of ['<title', '<title>', '<meta ', '<meta a="', '<meta a=\'b" ']) extractTitle(part.repeat(500_000 / part.length))
   assert.ok(performance.now() - started < 1_000)

@@ -56,6 +56,13 @@ export interface Post {
   deletedAt: number | null
 }
 
+/** 投稿と、公開しない管理用の値 */
+export interface StoredPost extends Post {
+  revision: string
+  /** h-cite の name を自動で補ったプロパティ */
+  fetchedName: CiteProperty | null
+}
+
 export interface Announcement {
   id: string
   url: string
@@ -92,6 +99,13 @@ export interface Delivery {
 export function citeOf(post: Pick<Post, 'type' | 'properties'>): HCite | undefined {
   const property = CITE_PROPERTIES.find((p) => p === `${post.type}-of`)
   return property && post.properties[property]?.[0]
+}
+
+/** 管理用の応答で投稿を見分けるための短い題 */
+export function postTitle(post: Pick<Post, 'type' | 'properties'>): string {
+  const cite = citeOf(post)?.properties
+  const title = cite?.name?.[0] ?? post.properties.name?.[0] ?? cite?.url?.[0] ?? post.properties.content?.[0] ?? post.type
+  return title.length > 100 ? `${title.slice(0, 100).toWellFormed()}…` : title
 }
 
 export function postUrl(baseUrl: string, id: string): string {

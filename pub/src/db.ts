@@ -1,14 +1,31 @@
 import { newTid } from './tid.ts'
 import type {
   Announcement,
+  CiteProperty,
   Delivery,
   DeliveryStatus,
   Post,
   PostProperties,
   PostType,
   SourceType,
+  StoredPost,
 } from './types.ts'
 import type { NormalizedPost } from './micropub/normalize.ts'
+
+/**
+ * 新しい ID での保存を行う。ID が既存の行と衝突したら、別の ID でやり直す。
+ * batch は1つのトランザクションなので、失敗したときは何も保存されていない。
+ */
+async function withNewId<T>(nextId: () => string, save: (id: string) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await save(nextId())
+    } catch (error) {
+      const collided = error instanceof Error && /UNIQUE constraint failed: \w+\.id\b/.test(error.message)
+      if (!collided || attempt >= 5) throw error
+    }
+  }
+}
 
 // ---- posts ----
 
@@ -21,11 +38,13 @@ interface PostRow {
   created_at: number
   updated_at: number
   deleted_at: number | null
+  revision: string
+  fetched_name: CiteProperty | null
 }
 
-const POST_COLUMNS = 'id, type, properties, published, published_at, created_at, updated_at, deleted_at'
+const POST_COLUMNS = 'id, type, properties, published, published_at, created_at, updated_at, deleted_at, revision, fetched_name'
 
-function toPost(row: PostRow): Post {
+function toPost(row: PostRow): StoredPost {
   return {
     id: row.id,
     type: row.type,
@@ -35,13 +54,24 @@ function toPost(row: PostRow): Post {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     deletedAt: row.deleted_at,
+    revision: row.revision,
+    fetchedName: row.fetched_name,
   }
 }
 
 /** 削除済みも返す。公開する側は deletedAt を確認すること */
-export async function getPost(db: D1Database, id: string): Promise<Post | null> {
+export async function getPost(db: D1Database, id: string): Promise<StoredPost | null> {
   const row = await db.prepare(`SELECT ${POST_COLUMNS} FROM posts WHERE id = ?`).bind(id).first<PostRow>()
   return row && toPost(row)
+}
+
+/** 複数の投稿をまとめて引く。順序は決まっておらず、削除済みも返す */
+export async function getPosts(db: D1Database, ids: string[]): Promise<Post[]> {
+  const { results } = await db
+    .prepare(`SELECT ${POST_COLUMNS} FROM posts WHERE id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(ids))
+    .all<PostRow>()
+  return results.map(toPost)
 }
 
 export interface ListPostsOptions {
@@ -114,18 +144,26 @@ export interface CreateResult {
 export async function createPost(
   db: D1Database,
   post: NormalizedPost,
-  options: { targets: string[]; idempotencyKey?: string; now: number }
+  options: { targets: string[]; idempotencyKey?: string; now: number; nextId?: () => string }
 ): Promise<CreateResult> {
-  const { targets, idempotencyKey, now } = options
-  const id = newTid(now)
+  return withNewId(options.nextId ?? (() => newTid(options.now)), (id) => createPostWithId(db, id, post, options))
+}
+
+async function createPostWithId(
+  db: D1Database,
+  id: string,
+  post: NormalizedPost,
+  { targets, idempotencyKey, now }: { targets: string[]; idempotencyKey?: string; now: number }
+): Promise<CreateResult> {
+  const revision = crypto.randomUUID()
   // 同じキーの要求が同時に来ても、一意制約により先着の1件だけが保存される
   const insert = db
     .prepare(
-      `INSERT INTO posts (id, type, properties, published, published_at, created_at, updated_at, idempotency_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`
+      `INSERT INTO posts (id, type, properties, published, published_at, created_at, updated_at, idempotency_key, revision)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`
     )
-    .bind(id, post.type, JSON.stringify(post.properties), post.properties.published[0], post.publishedAt, now, now, idempotencyKey ?? null)
-  const exists = { sql: 'SELECT 1 FROM posts WHERE id = ?', params: [id] }
+    .bind(id, post.type, JSON.stringify(post.properties), post.properties.published[0], post.publishedAt, now, now, idempotencyKey ?? null, revision)
+  const exists = { sql: 'SELECT 1 FROM posts WHERE id = ? AND revision = ?', params: [id, revision] }
   const [inserted, ...deliveries] = await db.batch([
     insert,
     ...targets.map((target) => insertDelivery(db, 'post', id, target, now, exists)),
@@ -143,20 +181,31 @@ export async function createPost(
  */
 export async function updatePost(
   db: D1Database,
-  current: Post,
+  current: StoredPost,
   next: NormalizedPost,
-  options: { targets?: string[]; now: number }
+  options: { targets?: string[]; fetchedName: CiteProperty | null; now: number }
 ): Promise<{ updated: boolean; deliveryIds: string[] }> {
-  const updatedAt = Math.max(options.now, current.updatedAt + 1)
+  // 時刻は同時の更新で等しくなり得る。負けた側が配信行を追加しないよう、一意な値で見分ける
+  const revision = crypto.randomUUID()
   const update = db
     .prepare(
-      `UPDATE posts SET type = ?, properties = ?, published = ?, published_at = ?, updated_at = ?
-       WHERE id = ? AND updated_at = ? AND deleted_at IS NULL RETURNING id`
+      `UPDATE posts SET type = ?, properties = ?, published = ?, published_at = ?, updated_at = ?, fetched_name = ?, revision = ?
+       WHERE id = ? AND revision = ? AND deleted_at IS NULL RETURNING id`
     )
-    .bind(next.type, JSON.stringify(next.properties), next.properties.published[0], next.publishedAt, updatedAt, current.id, current.updatedAt)
+    .bind(
+      next.type,
+      JSON.stringify(next.properties),
+      next.properties.published[0],
+      next.publishedAt,
+      options.now,
+      options.fetchedName,
+      revision,
+      current.id,
+      current.revision
+    )
   const exists = {
-    sql: 'SELECT 1 FROM posts WHERE id = ? AND updated_at = ? AND deleted_at IS NULL',
-    params: [current.id, updatedAt],
+    sql: 'SELECT 1 FROM posts WHERE id = ? AND revision = ?',
+    params: [current.id, revision],
   }
   const [updated, ...deliveries] = await db.batch([
     update,
@@ -172,8 +221,8 @@ export async function updatePost(
 export async function deletePost(db: D1Database, id: string, now: number): Promise<void> {
   await db.batch([
     db
-      .prepare('UPDATE posts SET deleted_at = ?1, updated_at = max(?1, updated_at + 1) WHERE id = ?2 AND deleted_at IS NULL')
-      .bind(now, id),
+      .prepare('UPDATE posts SET deleted_at = ?1, updated_at = ?1, revision = ?3 WHERE id = ?2 AND deleted_at IS NULL')
+      .bind(now, id, crypto.randomUUID()),
     db
       .prepare(
         `UPDATE deliveries SET status = 'canceled', next_attempt_at = NULL, lease_until = NULL, updated_at = ?1,
@@ -188,8 +237,8 @@ export async function deletePost(db: D1Database, id: string, now: number): Promi
 /** 取り消した配信は再開しない。配信するには更新で mp-syndicate-to を指定する */
 export async function undeletePost(db: D1Database, id: string, now: number): Promise<void> {
   await db
-    .prepare('UPDATE posts SET deleted_at = NULL, updated_at = max(?1, updated_at + 1) WHERE id = ?2 AND deleted_at IS NOT NULL')
-    .bind(now, id)
+    .prepare('UPDATE posts SET deleted_at = NULL, updated_at = ?1, revision = ?3 WHERE id = ?2 AND deleted_at IS NOT NULL')
+    .bind(now, id, crypto.randomUUID())
     .run()
 }
 
@@ -222,14 +271,29 @@ export async function getAnnouncement(db: D1Database, id: string): Promise<Annou
   return row && toAnnouncement(row)
 }
 
+export async function getAnnouncements(db: D1Database, ids: string[]): Promise<Announcement[]> {
+  const { results } = await db
+    .prepare('SELECT * FROM announcements WHERE id IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify(ids))
+    .all<AnnouncementRow>()
+  return results.map(toAnnouncement)
+}
+
 /** 通知と配信行を1つのトランザクションで保存する。同じ URL が受付済みなら何も保存しない */
 export async function createAnnouncement(
   db: D1Database,
   input: { url: string; title: string; summary?: string },
   options: { targets: string[]; now: number }
 ): Promise<CreateResult> {
-  const { targets, now } = options
-  const id = newTid(now)
+  return withNewId(() => newTid(options.now), (id) => createAnnouncementWithId(db, id, input, options))
+}
+
+async function createAnnouncementWithId(
+  db: D1Database,
+  id: string,
+  input: { url: string; title: string; summary?: string },
+  { targets, now }: { targets: string[]; now: number }
+): Promise<CreateResult> {
   const exists = { sql: 'SELECT 1 FROM announcements WHERE id = ?', params: [id] }
   const [inserted, ...deliveries] = await db.batch([
     db
@@ -355,11 +419,25 @@ export interface MediaRecord {
   height: number
 }
 
-export async function insertMedia(db: D1Database, media: MediaRecord, now: number): Promise<void> {
-  await db
-    .prepare('INSERT INTO media (id, content_type, size, width, height, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+/** ID が使用済みなら何もせず false を返す */
+export async function insertMedia(db: D1Database, media: MediaRecord, now: number): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `INSERT INTO media (id, content_type, size, width, height, created_at)
+       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING RETURNING id`
+    )
     .bind(media.id, media.contentType, media.size, media.width, media.height, now)
-    .run()
+    .first()
+  return row !== null
+}
+
+/** 画像のどれかを使う投稿があるか。全件を走査するため、保存に失敗したときの確認にだけ使う */
+export async function isMediaReferenced(db: D1Database, ids: string[]): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 FROM posts, json_each(?) AS media WHERE instr(posts.properties, media.value) > 0 LIMIT 1')
+    .bind(JSON.stringify(ids))
+    .first()
+  return row !== null
 }
 
 export async function deleteMediaRecords(db: D1Database, ids: string[]): Promise<void> {

@@ -9,10 +9,13 @@ CREATE TABLE posts (
   published TEXT NOT NULL,
   published_at INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
-  -- 楽観ロックのバージョンを兼ねる。変更のたびに必ず増える
   updated_at INTEGER NOT NULL,
   deleted_at INTEGER,
-  idempotency_key TEXT UNIQUE
+  idempotency_key TEXT UNIQUE,
+  -- 変更のたびに変わる一意な値。同時に行われた変更の一方だけを成功させる
+  revision TEXT NOT NULL,
+  -- タイトルを自動で補ったプロパティ（bookmark-of など）。利用者が指定した name で置き換えてよい
+  fetched_name TEXT
 );
 CREATE INDEX posts_timeline ON posts (published_at DESC, id DESC) WHERE deleted_at IS NULL;
 CREATE INDEX posts_type_timeline ON posts (type, published_at DESC, id DESC) WHERE deleted_at IS NULL;

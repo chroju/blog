@@ -2,7 +2,7 @@ import { getPost, updatePost } from './db.ts'
 import type { Env } from './env.ts'
 import { normalizePost, toRawProperties } from './micropub/normalize.ts'
 import { cleanLine } from './text.ts'
-import { citeOf } from './types.ts'
+import { CITE_PROPERTIES, citeOf } from './types.ts'
 import { isFetchableUrl } from './url.ts'
 
 const MAX_REDIRECTS = 3
@@ -25,8 +25,9 @@ export async function enrichPost(env: Env, postId: string): Promise<void> {
     const target = latest && citeOf(latest)
     if (!latest || latest.deletedAt !== null || !target || target.properties.url?.[0] !== url || target.properties.name) return
     target.properties.name = [title]
+    const fetchedName = CITE_PROPERTIES.find((property) => latest.properties[property]?.[0] === target) ?? null
     const next = normalizePost(toRawProperties({ ...latest.properties }), latest.published)
-    const { updated } = await updatePost(env.DB, latest, next, { now: Date.now() })
+    const { updated } = await updatePost(env.DB, latest, next, { fetchedName, now: Date.now() })
     if (updated) return
   }
 }
@@ -145,7 +146,7 @@ const NAMED_ENTITIES: Record<string, string> = {
 
 function decodeEntities(value: string): string {
   return value.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));/gi, (entity, decimal, hex, name) => {
-    if (name) return NAMED_ENTITIES[name] ?? entity
+    if (name) return Object.hasOwn(NAMED_ENTITIES, name) ? NAMED_ENTITIES[name]! : entity
     const code = decimal ? Number(decimal) : Number.parseInt(hex, 16)
     return code <= 0x10ffff ? String.fromCodePoint(code) : entity
   })

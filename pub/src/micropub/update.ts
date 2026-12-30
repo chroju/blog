@@ -1,5 +1,5 @@
 import { badRequest, isRecord } from '../http.ts'
-import type { PostProperties } from '../types.ts'
+import type { CiteProperty, StoredPost } from '../types.ts'
 import { normalizePublicUrl } from '../url.ts'
 import { type RawProperties, toRawProperties } from './normalize.ts'
 
@@ -58,9 +58,12 @@ function parseDelete(value: unknown): Map<string, unknown[] | undefined> {
   return toRawProperties(value)
 }
 
-/** 保存済みの properties に操作を適用する。結果は normalizePost で検証すること */
-export function applyUpdate(current: PostProperties, ops: UpdateOperations): RawProperties {
-  const next: RawProperties = new Map(Object.entries(current))
+/**
+ * 保存済みの properties に操作を適用する。結果は normalizePost で検証すること。
+ * fetchedName は、更新後も自動で補ったタイトルが残っているプロパティ。
+ */
+export function applyUpdate(current: StoredPost, ops: UpdateOperations): { raw: RawProperties; fetchedName: CiteProperty | null } {
+  const next: RawProperties = new Map(Object.entries(current.properties))
   for (const [key, values] of ops.replace) next.set(key, key === 'photo' ? withAlt(values, ops.replace) : values)
   for (const [key, values] of ops.add) {
     next.set(key, [...(next.get(key) ?? []), ...(key === 'photo' ? withAlt(values, ops.add) : values)])
@@ -72,7 +75,16 @@ export function applyUpdate(current: PostProperties, ops: UpdateOperations): Raw
   // 配信先と代替テキストは命令なので、properties としては残さない
   next.delete('mp-syndicate-to')
   next.delete('mp-photo-alt')
-  return next
+
+  const property = current.fetchedName
+  const cite = property && current.properties[property]?.[0]
+  // 参照が同じなら、対象そのものは変更されていない
+  if (!cite || next.get(property)?.[0] !== cite) return { raw: next, fetchedName: null }
+  if (!ops.replace.has('name') && !ops.add.has('name')) return { raw: next, fetchedName: property }
+  // 補ったタイトルより利用者の name を優先する。取り除けば、作成時と同じ規則で name がタイトルになる
+  const { name: _, ...properties } = cite.properties
+  next.set(property, [{ ...cite, properties }])
+  return { raw: next, fetchedName: null }
 }
 
 /** 代替テキストは同じ操作の中の photo と順番で対応する。追加時に既存の写真とずれないよう先に結合する */
