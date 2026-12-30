@@ -90,6 +90,7 @@ main ブランチへの push で GitHub Actions が `npm run build` → `wrangle
 
 ```bash
 npm run pub:dev    # ローカルで起動（D1、R2、Images もローカルで動く）
+npm run pub:token  # トークンの発行と登録（docs/pub/usage.md）
 npm run pub:check  # 型検査
 npm run pub:test   # テスト（外部の SNS には接続しない）
 ```
