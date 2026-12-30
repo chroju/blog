@@ -315,7 +315,7 @@ rclone copy r2:chroju-dev-pub-media ./pub-media-backup
    npx wrangler d1 execute chroju-dev-pub-restored --remote --file pub-backup.sql
    ```
 
-   件数を確かめてから、`pub/wrangler.jsonc` の `database_name` と `database_id` を書き換えます。復旧後に、`infra/pub.tf` でも新しいデータベースを管理するよう変更します。
+   件数を確かめてから、`pub/wrangler.jsonc` の `database_name` と `database_id` を書き換えます。復旧後に、Terraform の管理対象も新しいデータベースに切り替えます。`infra/pub.tf` の名前を書き換えるだけでは作り直しとみなされ、`prevent_destroy` で失敗します。古いデータベースは [`removed` ブロック](https://developer.hashicorp.com/terraform/language/block/removed)（`destroy = false`）で削除せずに管理から外し、新しいデータベースは [`import` ブロック](https://developer.hashicorp.com/terraform/language/block/import)で取り込みます。
 3. 未完了の配信を取り消します。`<データベース名>` は、戻したデータベースの名前です。
 
    ```sh
@@ -354,7 +354,8 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 | Pub のトークン | 1. 新しいトークンを加えた JSON を `PUB_TOKENS` に登録する。2. クライアントを切り替えた後、古いトークンを除いた JSON を登録し直す |
 | Bluesky | 新しい app password を発行し、`BLUESKY_APP_PASSWORD` を登録し直してから、古いものを削除する |
 | Pleroma | 新しいトークンを発行し、`PLEROMA_ACCESS_TOKEN` を登録し直してから、古いものを取り消す |
-| Cloudflare の API トークン | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
+| Cloudflare の API トークン（GitHub Actions 用） | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
+| Cloudflare の API トークン（Terraform 用） | 新しいトークンを HCP Terraform の workspace の環境変数 `CLOUDFLARE_API_TOKEN` に登録してから、古いものを削除する |
 
 漏えい後は、`GET /pub/micropub?q=source` と `/pub/deliveries` で、覚えのない投稿と配信がないかを確認します。
 

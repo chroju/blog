@@ -15,6 +15,8 @@ Cloudflare のリソースのうち、Pub が使う D1 と R2 を Terraform で�
 
 ## 最初の1回だけ行う作業
 
+`infra/` が `main` にあることが前提です。workspace はマージの後に作り、最初の実行は手動で始めます。
+
 1. **Cloudflare の API トークンを作る。** ブログの Worker と同じアカウントに限定し、次の権限だけを付けます。GitHub Actions のトークンとは分けます。
    - Account / D1 / Edit
    - Account / Workers R2 Storage / Edit
