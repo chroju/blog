@@ -47,7 +47,21 @@ export type Body =
   | { kind: 'json'; value: Record<string, unknown> }
   | { kind: 'form'; fields: Map<string, FormValue[]> }
 
-/** form、multipart、JSON を読む。`name[]` は `name` と同じ項目として扱う */
+/** 本文が空なら null を、そうでなければ読み直せる要求を返す */
+export async function withoutEmptyBody(request: Request): Promise<Request | null> {
+  if (Number(request.headers.get('Content-Length')) > MAX_TEXT_BODY) return request
+  const reader = request.body?.getReader()
+  const chunks: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  for (let read = await reader?.read(); read && !read.done; read = await reader?.read()) {
+    chunks.push(read.value as Uint8Array<ArrayBuffer>)
+    size += read.value.byteLength
+    if (size > MAX_TEXT_BODY) throw new HttpError(413, 'invalid_request', `リクエストが大きすぎます（上限 ${MAX_TEXT_BODY} バイト）`)
+  }
+  return size === 0 ? null : new Request(request.url, { method: request.method, headers: request.headers, body: new Blob(chunks) })
+}
+
+/** form、multipart、JSON を読む。`name[]` と `name[0]` は `name` と同じ項目として扱う */
 export async function readBody(request: Request): Promise<Body> {
   const contentType = request.headers.get('Content-Type') ?? ''
   const mime = contentType.split(';')[0]!.trim().toLowerCase()
@@ -81,7 +95,7 @@ export async function readBody(request: Request): Promise<Body> {
     if (mime === 'application/x-www-form-urlencoded' || mime === 'multipart/form-data') {
       const fields = new Map<string, FormValue[]>()
       for (const [rawKey, value] of await body.formData()) {
-        const key = rawKey.endsWith('[]') ? rawKey.slice(0, -2) : rawKey
+        const key = rawKey.replace(/\[\d*\]$/, '')
         const values = fields.get(key)
         if (values) values.push(value)
         else fields.set(key, [value])

@@ -1,5 +1,5 @@
 import type { Env } from './env.ts'
-import { type Body, HttpError, badRequest, isRecord, logError, readBody, singleField } from './http.ts'
+import { type Body, HttpError, badRequest, isRecord, logError, readBody, singleField, withoutEmptyBody } from './http.ts'
 
 export type Scope = 'create' | 'update' | 'delete' | 'media' | 'announce' | 'read' | 'deliver'
 
@@ -87,8 +87,8 @@ export async function authenticateBody(request: Request, env: Env): Promise<{ to
   return { token: await verifyOrThrow(fromBody, env), body }
 }
 
-/** ボディが任意の POST を認証する。空のボディには Content-Type がないことが多い */
+/** ボディが任意の POST を認証する。空のボディなら Content-Type が何であっても受け付ける */
 export async function authenticateOptionalBody(request: Request, env: Env): Promise<TokenInfo> {
-  if (!request.headers.has('Content-Type')) return authenticate(request, env)
-  return (await authenticateBody(request, env)).token
+  const withBody = await withoutEmptyBody(request)
+  return withBody ? (await authenticateBody(withBody, env)).token : authenticate(request, env)
 }
