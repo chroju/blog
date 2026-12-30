@@ -68,9 +68,11 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 | note | 上記なし、`content` が必須 | |
 
 - `*-of` の値は URL 文字列か、`h-cite`（`name`、`url`、`author`）です。URL を持たない書籍などのため、`name` だけの `h-cite` と、URL でない文字列（`name` とみなす）も受け付けます。
+- `*-of` の文字列に http(s) の URL が1つだけあり、ほかの文字もあれば、URL を対象に、残りをタイトルにします（Android のアプリは「題 URL」を1つの文字列で共有することが多いため）。URL がないか複数あれば、分けません。トップレベルの `name` があれば、そちらをタイトルにします。
+- `Data: A Love Story` のように、スキームに似た語とコロンの後に空白がある文字列は、URL ではなくタイトルとみなします。
 - トップレベルの `name` は、対象のタイトルが未指定なら `*-of` の `h-cite` の `name` として扱います（ブックマークレットからの投稿を簡単にするため）。
 - フォームの `content[value]` のような項目は、JSON の `{"value": ...}` と同じ値として扱います。
-- 対応プロパティ: `content`（プレーンテキスト。`{html}` とフォームの `content[html]` は、タグを除去せず 400）、`name`、`published`、`category`、`photo`、`*-of`、`read-status`。未知のプロパティは保存せず、無視します。`mp-*` は命令として扱い、保存しません。JSON では `properties` の外に置いた `mp-*` も受け付けます。
+- 対応プロパティ: `content`（プレーンテキスト。`{html}` とフォームの `content[html]` は、タグを除去せず 400）、`name`、`published`、`category`、`photo`、`*-of`、`read-status`。未知のプロパティは保存せず、無視します。`mp-*` は命令として扱い、保存しません。JSON では `properties` の外に置いた `mp-*` も受け付けます。`type` を省くと `h-entry` とみなし、ほかの型は 400 にします。
 - `published` は日付と時刻が必要です。オフセットがなければ日本時間とみなし、`+09:00` を付けて保存します。省略時は現在時刻です。未来の日時も受け付け、すぐに公開します（予約投稿は対象外）。
 - `post-status` が `published` 以外、`visibility` が `public` 以外の場合は、意図しない公開を防ぐため 400 にします。
 - `mp-syndicate-to` に未知の配信先があれば 400。指定がなければ配信しません。
@@ -78,7 +80,7 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 ### 更新・削除
 
 - JSON の `replace` / `add` / `delete` に対応します。同じプロパティへの操作の重複は 400。更新後も作成時と同じ検証を行い、種別は再判定します。URL は変わりません。削除済みの投稿の更新は 400。
-- 自動取得したタイトルと、トップレベルの `name` から付いたタイトルは、後から指定された `name` で置き換えます。`h-cite` の中で指定されたタイトルは独立したものとして置き換えないので、変更するには `h-cite` ごと置き換えます。
+- 自動取得したタイトルと、トップレベルの `name` や共有された文字列から付いたタイトルは、後から指定された `name` で置き換えます。`h-cite` の中で指定されたタイトルは独立したものとして置き換えないので、変更するには `h-cite` ごと置き換えます。
 - 更新時に `mp-syndicate-to` を指定すると、まだ配信していない配信先だけに配信を追加します。
 - 削除は論理削除で、`undelete` で戻せます。未完了の配信は取り消します。送信中の配信は、SNS での ID を記録できるよう、結果が出るまで残します。
 - `undelete` は取り消した配信を再開しません。再開するには、更新で `mp-syndicate-to` を指定し直します。
@@ -107,8 +109,9 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 
 ## 入力の検証
 
-- URL は `http` / `https` のみ。userinfo を含む URL、IP アドレスやローカルのホスト名、認証情報らしいクエリ（`access_token`、`token`、`api_key`、`private_key`、`password`、`passphrase`、`authorization`、`session`、`sig`、`signature`、`X-Amz-*` など。`code` は `state` もある場合だけ）を含む URL は 400 にします。`utm_*`、`fbclid`、`gclid` は取り除きます。
-- 認証情報の検査は、フラグメントと、クエリの値に入った URL（1段だけ復号）にも行います。`content` や更新通知の `summary` の中の http(s) の URL と、タイトルなどの1行の値も対象で、1行の値ではスキームのない URL も調べます。検査の前に、制御文字と表示されない文字を除きます。エラーには項目名だけを示し、値は出しません。
+- URL は `http` / `https` のみ。userinfo を含む URL、IP アドレスやローカルのホスト名、認証情報らしいクエリ（`access_token`、`token`、`api_key`、`private_key`、`password`、`passphrase`、`authorization`、`sig`、`signature`、`X-Amz-*`、`AIza` で始まる API キーなど）を含む URL は 400 にします。`utm_*`、`fbclid`、`gclid` は取り除きます。
+- 名前だけで決められないものは、値も見ます。`session` と、`state` を伴う `code` は、値が ASCII 16文字以上なら秘密とみなします。迷う値は拒否します。ページ送りの `page_token`、`next_token`、`nextPageToken`、`ptoken` と、`mailto:` の値は受け付けます。
+- 認証情報の検査は、パスの `;jsessionid=`、フラグメント、クエリの値に入った URL（1段だけ復号）にも行います。`content` や更新通知の `summary` の中の http(s) の URL と、タイトルや `category` などの1行の値も対象で、1行の値ではスキームのない URL も調べます。検査の前に、制御文字と表示されない文字を除きます。エラーには項目名だけを示し、値は出しません。
 - 画像は最大 20 MB。JPEG、PNG、WebP、GIF をマジックバイトで判定し、ほかの形式（SVG、AVIF、HEIC など）は 400 にします。Images で長辺 2048px 以下の WebP に変換し、描画に不要なチャンク（EXIF、XMP、C2PA など）を Worker で除きます。変換に失敗したら保存しません。
 - 上限: `content` 50,000文字、タイトルなど1行の値 1,000文字、URL 2,048文字（保存する形で）、`photo` 20件、`category` 100件、`Idempotency-Key` 255文字、`summary` 5,000文字。リクエスト全体は、form と JSON が 1 MB、multipart が 40 MB。
 - `photo` には Pub の Media Endpoint の URL か、外部の URL を指定できます。外部の画像は取得せずリンクとして保存し、SNS へは画像として配信しません。
@@ -128,7 +131,7 @@ service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション
 時刻は UNIX ミリ秒です。`published` は指定された文字列をオフセット付きのまま残します。日付ごとの表示は日本時間を基準にします。並び順は `published_at DESC, id DESC` です。
 
 - `revision` は変更のたびに変わる一意な値です。同時に行われた変更の一方だけを成功させます。
-- `derived_name` は、`h-cite` の中で指定されていないタイトル（自動取得したものと、トップレベルの `name` から付いたもの）を持つプロパティ（`bookmark-of` など）です。API では返しません。
+- `derived_name` は、`h-cite` の中で指定されていないタイトル（自動取得したものと、トップレベルの `name` や共有された文字列から付いたもの）を持つプロパティ（`bookmark-of` など）です。API では返しません。
 - ID が既存の行や画像と衝突したら、既存のものには触れず、別の ID で保存し直します。
 - 投稿の保存に失敗したら、投稿がないことを確かめてから、一緒に送られた画像を消します。確かめられなければ残します。
 
@@ -187,6 +190,7 @@ URL は https にそろえ、フラグメント、末尾スラッシュ、連続
 ### 一覧と個別ページ
 
 - 一覧は1ページ50件です。日本時間の日付ごとにまとめ、新しい順に並べます。続きは `?before={id}` で表示します。
+- 本文は、一覧で1,000文字、RSS で2,000文字まで表示し、超えたら個別ページへの「続きを読む」リンクを付けます。文字と URL の途中では切りません。無料枠の CPU 時間（1回 10 ミリ秒）に収めるためで、D1 からも必要な分だけを読み込みます。個別ページと `q=source` は全文を返します。
 - `?type=` の値が種別でない場合と、`before` の投稿がない場合は 404 を返します。`before` には削除済みの投稿も使えます。
 - 1件ごとに、対象のタイトルとリンク、画像、コメント、「読んだ · 著者」のような動詞と出典、配信済みの SNS へのリンク、時刻を表示します。時刻が個別ページへのリンクです。出典は著者で、なければホスト名です。
 - 個別ページでは、日付、対象の URL、`category` も表示します。画像があれば、最初の Pub の画像を `og:image` に使います。

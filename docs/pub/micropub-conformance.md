@@ -12,7 +12,7 @@
 | [3.2](https://www.w3.org/TR/micropub/#reserved-properties) 予約プロパティ | `access_token`、`h`、`action`、`url`、`mp-*` を投稿として保存しない |
 | [3.3](https://www.w3.org/TR/micropub/#create) 作成（form） | 対応。`h` を省くと `h-entry` になる |
 | [3.3.1](https://www.w3.org/TR/micropub/#uploading-files) ファイルの添付 | `photo` に対応。multipart で直接送るか、URL を指定する。外部の URL の画像はコピーせず、リンクとして保存する |
-| [3.3.2](https://www.w3.org/TR/micropub/#json-syntax) JSON による作成 | 対応。画像の代替テキスト（`{value, alt}`）を含む |
+| [3.3.2](https://www.w3.org/TR/micropub/#json-syntax) JSON による作成 | 対応。`type` を省くと `h-entry` になる。画像の代替テキスト（`{value, alt}`）を含む |
 | [3.3.3](https://www.w3.org/TR/micropub/#nested-microformats-objects) 入れ子のオブジェクト | `*-of` の `h-cite` に対応。保存するのは `name`、`url`、`author` |
 | [3.3.5](https://www.w3.org/TR/micropub/#unrecognized-properties) 未知のプロパティ | 無視して、残りの内容で投稿を作る |
 | [3.3.6](https://www.w3.org/TR/micropub/#response) 作成の応答 | 201 と `Location` |
@@ -32,10 +32,10 @@
 
 | 仕様 | Pub の動作 | 理由 |
 |---|---|---|
-| 3.3 型の指定がなければ `h-entry` とみなすことを推奨 | JSON で `type` を省くと 400。`h-entry` 以外も 400（form の `h` も同じ） | 型の誤りを `h-entry` として公開しない |
+| 3.3 作成する型を `type` か `h` で指定する | `h-entry` 以外は 400 | 型の誤りを `h-entry` として公開しない |
 | 3.3.5 未知のプロパティは無視して作成する | 認識できる内容が残らないと 400（`like-of` だけの投稿など） | 空の投稿を作らない |
 | 3.3.5 同上 | `post-status` が `published` 以外、`visibility` が `public` 以外なら 400 | 下書きや非公開のつもりの内容を公開しない |
-| 3.3.1 `photo` は URL も受け付ける | ローカルのホスト名、IP アドレス、認証情報らしい項目を含む URL は 400。保存されていない Pub の画像の URL も 400 | 意図しない公開を防ぐ |
+| 3.3.1 `photo` は URL も受け付ける | ローカルのホスト名、IP アドレス、認証情報らしい項目を含む URL は 400。`*-of` などの URL、本文の中の URL、タイトルや `category` も同じ。保存されていない Pub の画像の URL も 400 | 意図しない公開を防ぐ |
 | 3.6.2 Media Endpoint は Micropub Endpoint と同じトークンを受け付ける | 同じトークンを使うが、scope `media` がなければ 401 | 権限を分ける。画像を直接添付した投稿は `create` だけで作れる |
 | 3.4 同じ値への操作の重複は未定義 | 同じプロパティに複数の操作があれば 400 | 結果があいまいになるのを防ぐ |
 | 3.4 `replace`、`add`、`delete` のいずれかが必須 | `mp-syndicate-to` だけの更新も受け付ける | 後から配信できるようにする |
@@ -45,6 +45,7 @@
 次の値は保存時に変わります。`q=source` では変換後の値を返します。
 
 - `*-of` に指定した URL や文字列は `h-cite` になります。
+- `*-of` の文字列が「題 URL」の形なら、URL と題に分けます。
 - トップレベルの `name` は、`*-of` の対象にタイトルがなければ、対象のタイトルになります。
 - URL から `utm_*`、`fbclid`、`gclid` を取り除きます。
 - `published` にオフセットがなければ `+09:00` を付けます。
