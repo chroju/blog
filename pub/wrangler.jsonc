@@ -15,8 +15,8 @@
     {
       "binding": "DB",
       "database_name": "chroju-dev-pub",
-      // PLACEHOLDER: デプロイ前に Terraform の出力 pub_d1_database_id へ置き換える（infra/README.md）
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Terraform の出力 pub_d1_database_id（infra/README.md）
+      "database_id": "5dee4e08-060b-49ea-93bd-16f270c29ae9",
       "migrations_dir": "migrations"
     }
   ],

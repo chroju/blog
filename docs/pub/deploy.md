@@ -2,7 +2,7 @@
 
 Pub は、ブログとは別の Worker `chroju-dev-pub` です。設定は `pub/wrangler.jsonc` にあります。コマンドはリポジトリの最上位で実行します。
 
-Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります。実際のアカウントでの作業はまだ行っていません。
+Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります。手順1と2は 2026-12-30 に完了しました。Worker のデプロイはまだ行っていません。
 
 ## 所有者が行う作業
 
@@ -26,7 +26,7 @@ D1 と R2 は Terraform で作ります。[infra/README.md](../../infra/README.m
 
 ### 2. D1 の ID を設定する
 
-Terraform の出力 `pub_d1_database_id` を、`pub/wrangler.jsonc` の仮の値 `00000000-0000-0000-0000-000000000000` と置き換えて、`main` にマージします。
+Terraform の出力 `pub_d1_database_id` を、`pub/wrangler.jsonc` の `database_id` に設定して、`main` にマージします。
 
 ### 3. Images
 
