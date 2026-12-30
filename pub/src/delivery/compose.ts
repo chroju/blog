@@ -52,7 +52,7 @@ export function linkify(text: string): Segment[] {
 }
 
 /** 文の句読点と、対応する開き括弧のない閉じ括弧を URL から外す */
-function trimUrl(raw: string): string {
+export function trimUrl(raw: string): string {
   const count = (char: string) => raw.split(char).length - 1
   let extraParens = count(')') - count('(')
   let extraBrackets = count(']') - count('[')

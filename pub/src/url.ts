@@ -23,14 +23,31 @@ export function isFetchableUrl(url: URL): boolean {
   )
 }
 
+/** 一覧のページ送りに使われる、秘密ではない token */
+const PAGING_TOKENS = new Set(['pagetoken', 'nexttoken', 'nextpagetoken', 'ptoken'])
+
 /** `api-key`、`apiKey`、`API_KEY` を同じ名前として比べる */
-function isSensitiveParam(name: string): boolean {
-  const n = name.toLowerCase().replace(/[^a-z0-9]/g, '')
+function plainName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+/** 名前だけでは決められない値が、人の書いた語ではなく発行された秘密らしいか。迷う長さなら秘密とみなす */
+function looksOpaque(value: string): boolean {
+  return /^[\x20-\x7e]{16,}$/.test(stripInvisible(value))
+}
+
+function isSensitiveParam(name: string, value: string): boolean {
+  const n = plainName(name)
+  if (PAGING_TOKENS.has(n)) return false
+  // 会議などの session=12 と区別する
+  if (n === 'session') return looksOpaque(value)
+  // Google の API キー。key という名前だけでは一般的すぎる
+  if (/^AIza[\w-]{10,}/.test(value)) return true
   return (
     n.startsWith('xamz') ||
     n.startsWith('xgoog') ||
     /(?:token|password|passwd|passphrase|secret|signature|apikey|privatekey|accesskey|accesskeyid|sessionid|sessid)$/.test(n) ||
-    ['sig', 'jwt', 'pwd', 'auth', 'authkey', 'authorization', 'credential', 'credentials', 'session'].includes(n)
+    ['sig', 'jwt', 'pwd', 'auth', 'authkey', 'authorization', 'credential', 'credentials'].includes(n)
   )
 }
 
@@ -43,24 +60,24 @@ const HTTP_URL = /https?:\S+/gi
 
 /**
  * URL から認証情報らしいパラメータの名前を探す。スキームのない URL も調べられるよう、文字列のまま扱う。
- * フラグメントも対象（OAuth の implicit flow）。ただし #access-token のような見出しは値を持たないので除く。
+ * パスの ;jsessionid= と、フラグメントも対象（OAuth の implicit flow）。ただし #access-token のような見出しは値を持たないので除く。
  * 転送先などとして値に入った URL は、1段だけ復号して調べる。
  */
 function findCredential(url: string, nested = false): string | undefined {
   if (/^https?:[\\/]*[^\s\\/?#@\u0080-\uffff]*@/i.test(url)) return 'ユーザー名'
-  if (/^(?:\/\/)?[^\s:/?#@]+:[^\s/?#@]+@[^\s/?#@]+\.[^\s/?#@]+/.test(url)) return 'パスワード'
-  const start = url.search(/[?#]/)
-  if (start === -1) return undefined
+  if (/^(?!mailto:)(?:\/\/)?[^\s:/?#@]+:[^\s/?#@]+@[^\s/?#@]+\.[^\s/?#@]+/i.test(url)) return 'パスワード'
   const params = url
-    .slice(start + 1)
-    .split(/[?#&]/)
+    .replace(/%3b/gi, ';')
+    .split(/[?#&;]/)
+    .slice(1)
     .filter((part) => part.includes('='))
     .flatMap((part) => [...new URLSearchParams(part)])
-  const sensitive = params.find(([name]) => isSensitiveParam(name))
+  const sensitive = params.find(([name, value]) => isSensitiveParam(name, value))
   if (sensitive) return sensitive[0]
-  // code だけでは一般的すぎるが、state と揃えば OAuth の認可コードとみなせる
-  const names = params.map(([name]) => name.toLowerCase())
-  if (names.includes('code') && names.includes('state')) return 'code'
+  // code だけでは一般的すぎるが、state と揃い、値も秘密らしければ OAuth の認可コードとみなせる
+  const has = (wanted: string, test: (value: string) => boolean = () => true) =>
+    params.some(([name, value]) => plainName(name) === wanted && test(value))
+  if (has('state') && has('code', looksOpaque)) return 'code'
   if (nested) return undefined
   for (const [, value] of params) {
     const text = stripInvisible(value).trim()
@@ -90,9 +107,12 @@ export function assertNoCredentialsInLine(text: string, label: string): void {
   if (!/\s/.test(line)) rejectCredential(findCredential(line), label)
 }
 
-/** "Re:" で始まる書名などを URL と誤認しないよう、`//` を伴うものと危険なスキームだけを URL とみなす */
+/**
+ * "Re:" で始まる書名などを URL と誤認しないよう、`//` を伴うものと危険なスキームだけを URL とみなす。
+ * "Data: A Love Story" のように、コロンの後に空白があれば題とみなす。
+ */
 export function looksLikeUrl(value: string): boolean {
-  return /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|data|vbscript|file|blob):)/i.test(stripInvisible(value).trim())
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|data|vbscript|file|blob):\S)/i.test(stripInvisible(value).trim())
 }
 
 function isTrackingParam(name: string): boolean {

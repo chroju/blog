@@ -182,9 +182,14 @@ describe('作成', () => {
     'https://example.com/?authorization=x',
     'https://example.com/?private_key=x',
     'https://example.com/?passphrase=x',
-    'https://example.com/?session=x',
+    'https://example.com/?session=0123456789abcdef',
+    'https://example.com/;jsessionid=x',
+    'https://example.com/app%3Bjsessionid=x/page?a=1',
+    'https://example.com/?a=1;token=x',
+    'https://example.com/?key=AIzaSyA0123456789abcdefghijklmnopqrstuv',
+    'https://example.com/?page_token=1&token=x',
     'https://example.com/?sessionid=x',
-    'https://example.com/?code=x&state=y',
+    'https://example.com/?code=4/0AbCdEfGhIjKlMnOp&state=y',
   ]) {
     test(`URL を拒否: ${url}`, async () => {
       await assertError(await pub.create({ 'bookmark-of': [url] }), 400)
@@ -229,6 +234,76 @@ describe('作成', () => {
     ] as Record<string, unknown[]>[]) {
       await pub.created(properties)
     }
+  })
+
+  test('秘密ではない token、session、code、mailto は受け付ける', async () => {
+    for (const query of [
+      'page_token=CAUQAA',
+      'next_token=x',
+      'nextPageToken=x',
+      'ptoken=x',
+      'session=keynote-12',
+      'session=基調講演とパネルディスカッションの記録',
+      'code=JP&state=tokyo',
+      'to=mailto:me@example.com',
+      'key=value',
+    ]) {
+      await pub.created({ 'bookmark-of': [`https://example.com/?${query}`] })
+    }
+    await pub.created({ 'read-of': ['mailto:me@example.com'] })
+  })
+
+  test('分類の中の認証情報も拒否する', async () => {
+    for (const category of ['https://example.com/?token=x', 'example.com/?token=x']) {
+      await assertError(await pub.create({ content: ['x'], category: ['a', category] }), 400)
+    }
+  })
+
+  test('共有された「題 URL」を、URL と題に分ける', async () => {
+    const parse = async (value: string, more: Record<string, unknown[]> = {}) =>
+      (await pub.source(await pub.created({ 'bookmark-of': [value], ...more })))['bookmark-of'][0].properties
+    const url = 'https://example.com/a?b=1'
+    for (const [value, name, expected = url] of [
+      [`記事の題 ${url}`, '記事の題'],
+      [`記事の題\n${url}\n`, '記事の題'],
+      [`${url}\n記事の題`, '記事の題'],
+      [`記事の題 - ${url}`, '記事の題'],
+      [`記事の題（${url}）`, '記事の題'],
+      [`Data: A Love Story ${url}`, 'Data: A Love Story'],
+      [`前 ${url} 後`, '前 後'],
+      ['百科 https://ja.example.org/wiki/日本_(国)', '百科', 'https://ja.example.org/wiki/%E6%97%A5%E6%9C%AC_(%E5%9B%BD)'],
+      ['控え https://web.example.org/web/https://example.com/', '控え', 'https://web.example.org/web/https://example.com/'],
+    ] as [string, string, string?][]) {
+      assert.deepEqual(await parse(value), { url: [expected], name: [name] }, value)
+    }
+    // 明示された name を優先する
+    assert.deepEqual(await parse(`共有の題 ${url}`, { name: ['指定した題'] }), { url: [url], name: ['指定した題'] })
+    // URL だけなら題はなく、全体が日本語を含む URL でも分けない
+    assert.deepEqual(await parse('https://ja.example.org/wiki/日本'), { url: ['https://ja.example.org/wiki/%E6%97%A5%E6%9C%AC'] })
+    // 0個か複数なら、これまでどおり全体を題とみなす
+    for (const value of ['題だけ', '比較 https://a.example/ https://b.example/']) assert.deepEqual(await parse(value), { name: [value] })
+
+    for (const value of ['題 https://example.com/?token=x', '題 http://localhost/', 'javascript:alert(1) https://example.com/']) {
+      await assertError(await pub.create({ 'bookmark-of': [value] }), 400)
+    }
+  })
+
+  test('共有から付いた題は、後から name で置き換えられる', async () => {
+    const url = await pub.created({ 'bookmark-of': ['共有の題 https://example.com/'] })
+    assert.equal((await update(url, { replace: { name: ['新しい題'] } })).status, 204)
+    assert.deepEqual((await pub.source(url))['bookmark-of'][0].properties, { url: ['https://example.com/'], name: ['新しい題'] })
+  })
+
+  test('スキームに似た語で始まる題を URL と誤認しない', async () => {
+    for (const title of ['Data: A Love Story', 'File: 001', 'Blob: x', 'JavaScript: The Good Parts']) {
+      assert.deepEqual((await pub.source(await pub.created({ 'read-of': [title] })))['read-of'][0].properties, { name: [title] })
+    }
+  })
+
+  test('JSON の type を省くと h-entry とみなす', async () => {
+    const send = (extra: Record<string, unknown>) => pub.postJson('/pub/micropub', { properties: { content: ['型なし'] }, ...extra })
+    assert.deepEqual((await pub.source(await location(await send({})))).content, ['型なし'])
+    for (const type of [['h-event'], ['h-entry', 'h-event'], [], 'h-entry', null]) await assertError(await send({ type }), 400)
   })
 
   test('URL は2048文字まで', async () => {

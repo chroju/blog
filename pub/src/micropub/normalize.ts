@@ -1,5 +1,6 @@
 import { badRequest, isRecord } from '../http.ts'
 import { cleanLine, cleanText } from '../text.ts'
+import { trimUrl } from '../delivery/compose.ts'
 import {
   CITE_PROPERTIES,
   type CiteProperty,
@@ -19,7 +20,7 @@ export interface NormalizedPost {
   type: PostType
   properties: PostProperties
   publishedAt: number
-  /** 投稿の name をタイトルとして付けたプロパティ */
+  /** 投稿の name か、共有された文字列からタイトルを付けたプロパティ */
   derivedName: CiteProperty | null
 }
 
@@ -41,26 +42,30 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
   const content = parseContent(single(raw, 'content'))
   if (content !== undefined) properties.content = [content]
 
+  const shared = new Set<CiteProperty>()
   for (const property of CITE_PROPERTIES) {
     const value = single(raw, property)
-    if (value !== undefined) properties[property] = [parseCite(value, property)]
+    if (value === undefined) continue
+    const split = typeof value === 'string' ? splitShared(value) : undefined
+    if (split) shared.add(property)
+    properties[property] = [parseCite(split ? { type: ['h-cite'], properties: { url: [split.url], name: [split.title] } } : value, property)]
   }
   const type = discoverType(raw, properties)
 
   const name = single(raw, 'name')
-  let derivedName: CiteProperty | null = null
+  let derivedName = [...shared].find((property) => property === `${type}-of`) ?? null
   if (name !== undefined) {
     const line = publicLine(text(name, 'name'), 'name')
     const property = type === 'note' || type === 'photo' ? null : (`${type}-of` as const)
     const cite = property && properties[property]?.[0]
     // ブックマークレットは name にページのタイトルを入れて送れば済む
-    if (cite && !cite.properties.name) {
+    if (cite && (!cite.properties.name || derivedName)) {
       cite.properties.name = [line]
       derivedName = property
     } else if (line) properties.name = [line]
   }
 
-  const categories = values(raw, 'category').map((value) => limited(cleanLine(text(value, 'category')), 'category', MAX_LINE))
+  const categories = values(raw, 'category').map((value) => publicLine(text(value, 'category'), 'category'))
   if (categories.length > MAX_CATEGORIES) throw badRequest(`category は${MAX_CATEGORIES}件までです`)
   if (categories.length) properties.category = [...new Set(categories)]
 
@@ -162,6 +167,25 @@ function parsePublished(value: unknown): { published: string; publishedAt: numbe
 /** 現在時刻を日本時間のオフセット付きで表す */
 export function nowInJapan(now: number): string {
   return `${new Date(now + 9 * 3_600_000).toISOString().slice(0, 19)}+09:00`
+}
+
+/**
+ * Android のアプリは「題 URL」を1つの文字列で共有することが多い。http(s) の URL が1つだけなら、URL と題に分ける。
+ * 分けられなければ undefined を返し、全体を URL か題として扱う。
+ */
+function splitShared(value: string): { url: string; title: string } | undefined {
+  const line = value.trim()
+  // 日本語を含む URL を途中で区切らないよう、全体が1つの URL ならそのまま使う
+  if (looksLikeUrl(line) && (!/^https?:/i.test(line) || !/\s/.test(line))) return undefined
+  // https://web.archive.org/web/https://... のように、URL の中にある URL は数えない
+  const starts = [...line.matchAll(/(?<![/=])https?:\/\//gi)]
+  if (starts.length !== 1) return undefined
+  const { index } = starts[0]!
+  const token = /^\S+/.exec(line.slice(index))![0]
+  const url = trimUrl(token.replace(/[」』）】〉》、。]+$/, ''))
+  const before = line.slice(0, index).replace(/[\s\-–—|:：(（「『【<]+$/, '')
+  const after = line.slice(index + url.length).replace(/^[\s\-–—|:：)）」』】>、。]+/, '')
+  return { url, title: `${before} ${after}` }
 }
 
 function parseCite(value: unknown, property: string): HCite {

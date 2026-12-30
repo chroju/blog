@@ -106,7 +106,7 @@ function replacePhotoUrl(properties: PostProperties, from: string, to: string): 
 }
 
 function propertiesFromJson(value: Record<string, unknown>): RawProperties {
-  const { type, properties } = value
+  const { type = ['h-entry'], properties } = value
   if (!Array.isArray(type) || type.length !== 1 || type[0] !== 'h-entry') throw badRequest('type は ["h-entry"] にしてください')
   if (!isRecord(properties)) throw badRequest('properties が必要です')
   const raw = toRawProperties(properties)
