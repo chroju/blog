@@ -1,0 +1,382 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { beforeEach, test } from 'node:test'
+import { XMLParser, XMLValidator } from 'fast-xml-parser'
+import { layout } from '../../src/templates/html.ts'
+import { type PostProperties, type PostType, POST_TYPES } from '../src/types.ts'
+import { newTid } from '../src/tid.ts'
+import { idOf, mockNetwork, startPub } from './helper.ts'
+
+mockNetwork()
+const pub = startPub({ pauseDelivery: true })
+
+beforeEach(async () => {
+  await pub.db.batch(['deliveries', 'posts', 'media'].map((table) => pub.db.prepare(`DELETE FROM ${table}`)))
+})
+
+const get = async (path: string, headers: Record<string, string> = {}) => {
+  const response = await pub.request(path, { headers })
+  return { status: response.status, headers: response.headers, body: await response.text() }
+}
+const page = async (url: string) => (await get(new URL(url).pathname)).body
+const main = (body: string) => /<main[^>]*>([\s\S]*)<\/main>/.exec(body)![1]!
+const count = (body: string, pattern: RegExp) => [...body.matchAll(pattern)].length
+const entries = (body: string) => body.split('<li class="pub-entry').slice(1)
+
+/** API の検証を通さずに保存する。出力側だけで安全なことを確かめるため */
+async function insert(type: PostType, properties: Partial<PostProperties>, publishedAt = Date.now()): Promise<string> {
+  const id = newTid()
+  await pub.db
+    .prepare('INSERT INTO posts (id, type, properties, published, published_at, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, 0, 0, ?)')
+    .bind(id, type, JSON.stringify(properties), 'x', publishedAt, id)
+    .run()
+  return id
+}
+
+async function insertMedia(width: number, height: number): Promise<string> {
+  const id = newTid()
+  await pub.db.prepare("INSERT INTO media VALUES (?, 'image/webp', 1, ?, ?, 0)").bind(id, width, height).run()
+  return id
+}
+
+async function insertDelivery(postId: string, target: string, status: string, remoteUrl: string | null): Promise<void> {
+  await pub.db
+    .prepare("INSERT INTO deliveries (id, source_type, source_id, target, status, remote_url, created_at, updated_at) VALUES (?, 'post', ?, ?, ?, ?, 0, 0)")
+    .bind(newTid(), postId, target, status, remoteUrl)
+    .run()
+}
+
+test('投稿がなければ、その旨を表示する', async () => {
+  const { status, body } = await get('/pub')
+  assert.equal(status, 200)
+  assert.match(body, /まだ投稿がありません/)
+  assert.doesNotMatch(body, /過去の投稿/)
+})
+
+test('6種類の投稿を、題、画像、本文、動詞と出典、時刻の順に表示する', async () => {
+  const at = (time: string) => [`2026-12-30T${time}:00+09:00`]
+  await pub.created({ content: ['メモの本文'], published: at('01:00') })
+  await pub.created({ 'bookmark-of': [{ type: ['h-cite'], properties: { name: ['記事の題'], url: ['https://www.example.com/a'] } }], content: ['感想'], photo: ['https://img.example.com/x.png'], published: at('02:00') })
+  await pub.created({ 'read-of': [{ type: ['h-cite'], properties: { name: ['書名'], author: ['著者名'] } }], 'read-status': ['reading'], published: at('03:00') })
+  await pub.created({ 'watch-of': ['映画'], published: at('04:00') })
+  await pub.created({ 'listen-of': ['音楽'], published: at('05:00') })
+  await pub.created({ photo: [{ value: 'https://img.example.com/y.png', alt: '説明' }], published: at('06:00') })
+  const list = entries((await get('/pub')).body)
+  assert.equal(list.length, 6)
+  const [photo, listen, watch, read, bookmark, note] = list as [string, string, string, string, string, string]
+
+  assert.match(bookmark, /記事の題[\s\S]*<img[\s\S]*<p>感想<\/p>[\s\S]*<span>example\.com<\/span>[\s\S]*>02:00</)
+  assert.match(bookmark, /u-bookmark-of h-cite"><a class="p-name u-url" href="https:\/\/www\.example\.com\/a" rel="noopener">記事の題</)
+  assert.match(read, /u-read-of h-cite"><span class="p-name">書名<\/span><data class="p-author" value="著者名">/)
+  assert.match(read, /<span>読書中 · 著者名<\/span>/)
+  assert.match(watch, /u-watch-of h-cite[\s\S]*<span>見た<\/span>/)
+  assert.match(listen, /u-listen-of h-cite[\s\S]*<span>聴いた<\/span>/)
+  assert.match(photo, /class="u-photo" src="https:\/\/img\.example\.com\/y\.png" alt="説明" loading="lazy" referrerpolicy="no-referrer"/)
+  assert.match(note, /class="pub-text p-name e-content"><p>メモの本文<\/p>/)
+  assert.match(note, /<a class="u-url" href="\/pub\/\w{13}"><time class="dt-published" datetime="2026-12-30T01:00:00\+09:00">01:00<\/time><\/a>/)
+})
+
+test('一覧は h-feed で、著者の h-card と見出しを持つ', async () => {
+  await pub.created({ content: ['x'] })
+  const { body } = await get('/pub')
+  assert.match(body, /<div class="h-feed">\s*<h1 class="visually-hidden p-name">/)
+  assert.match(body, /class="p-author h-card" hidden><data class="p-name" value="chroju"><\/data><data class="u-url" value="https:\/\/chroju\.dev\/">/)
+  assert.ok(body.indexOf('<h1') < body.indexOf('<h2'))
+})
+
+test('日本時間の日付でまとめ、新しい順に並べる', async () => {
+  // UTC では同じ日の2件が日本時間では日をまたぎ、UTC で日をまたぐ2件が同じ日になる
+  await pub.created({ content: ['A'], published: ['2026-12-28T14:59:59Z'] })
+  await pub.created({ content: ['B'], published: ['2026-12-28T15:00:00Z'] })
+  await pub.created({ content: ['C'], published: ['2026-12-29T09:00:00-05:00'] })
+  const body = main((await get('/pub')).body)
+  assert.deepEqual([...body.matchAll(/<h2>(.*?)<\/h2>|<p>([ABC])<\/p>|<time[^>]*>(.*?)<\/time>/g)].map((m) => m[1] ?? m[2] ?? m[3]), [
+    '2026-12-29', 'C', '23:00', 'B', '00:00', '2026-12-28', 'A', '23:59',
+  ])
+})
+
+test('種別で絞り込み、選択中の種別と RSS を示す', async () => {
+  for (const type of POST_TYPES) await insert(type, { content: [`本文-${type}`] })
+  for (const type of POST_TYPES) {
+    const { body } = await get(`/pub?type=${type}`)
+    assert.deepEqual([...body.matchAll(/本文-(\w+)/g)].map((m) => m[1]), [type])
+    assert.match(body, new RegExp(`href="/pub\\?type=${type}" aria-current="page"`))
+    assert.equal(count(main(body), /aria-current/g), 1)
+    assert.match(body, new RegExp(`class="pub-rss" href="/pub/feed.xml\\?type=${type}"`))
+  }
+  const { body } = await get('/pub')
+  assert.deepEqual([...body.matchAll(/<nav class="pub-nav"[\s\S]*?<\/nav>/g)][0]![0].replace(/<[^>]+>/g, '|').split('|').filter(Boolean), [
+    'すべて', 'メモ', 'ブックマーク', '読む', '見る', '聴く', '写真', 'RSS',
+  ])
+  for (const query of ['type=unknown', 'type=', 'type=toString', 'before=x', 'before=', 'before=3222222222222', 'type=note&before=3222222222222']) {
+    assert.equal((await get(`/pub?${query}`)).status, 404, query)
+  }
+})
+
+test('50件ずつ表示し、種別を保って過去の投稿と最新へ移動できる', async () => {
+  const now = Date.now()
+  for (let i = 0; i < 101; i++) await insert(i % 2 ? 'photo' : 'note', { content: [`#${i}#`] }, now - i)
+  const numbers = (body: string) => [...body.matchAll(/#(\d+)#/g)].map((m) => Number(m[1]))
+  const older = (body: string) => /href="([^"]+)" rel="next">過去の投稿 →/.exec(body)?.[1]?.replaceAll('&amp;', '&')
+
+  const seen: number[] = []
+  const sizes: number[] = []
+  let path: string | undefined = '/pub'
+  while (path) {
+    const { body } = await get(path)
+    seen.push(...numbers(body))
+    sizes.push(numbers(body).length)
+    assert.equal(/href="\/pub">← 最新の投稿/.test(body), path !== '/pub')
+    path = older(body)
+  }
+  assert.deepEqual(sizes, [50, 50, 1])
+  assert.deepEqual(seen, Array.from({ length: 101 }, (_, i) => i))
+
+  // ちょうど50件なら続きはない
+  assert.equal(older((await get('/pub?type=photo')).body), undefined)
+  const notes = older((await get('/pub?type=note')).body)!
+  assert.match(notes, /^\/pub\?type=note&before=\w{13}$/)
+  const last = (await get(notes)).body
+  assert.deepEqual(numbers(last), [100])
+  assert.match(last, /href="\/pub\?type=note">← 最新の投稿/)
+  const end = await get(`/pub?before=${/href="\/pub\/(\w{13})"/.exec(entries(last)[0]!)![1]}`)
+  assert.equal(end.status, 200)
+  assert.match(end.body, /これより前の投稿はありません/)
+})
+
+test('配信が成功した SNS だけを、名前のあるアイコンでリンクする', async () => {
+  const url = await pub.created({ content: ['x'] })
+  const id = idOf(url)
+  await insertDelivery(id, 'bluesky', 'succeeded', 'https://bsky.app/profile/x/post/1')
+  await insertDelivery(id, 'pleroma', 'failed', 'https://pleroma.example/notice/1')
+  const other = idOf(await pub.created({ content: ['y'] }))
+  await insertDelivery(other, 'pleroma', 'succeeded', 'https://pleroma.example/notice/2')
+  await insertDelivery(other, 'bluesky', 'pending', null)
+  const third = idOf(await pub.created({ content: ['z'] }))
+  await insertDelivery(third, 'bluesky', 'succeeded', 'javascript:alert(1)')
+
+  for (const body of [entries((await get('/pub')).body)[2]!, await page(url)]) {
+    assert.match(body, /class="pub-icon u-syndication" href="https:\/\/bsky\.app\/profile\/x\/post\/1" rel="noopener" aria-label="Bluesky の投稿"/)
+    assert.equal(count(body, /u-syndication/g), 1)
+    assert.ok(body.indexOf('u-syndication') < body.indexOf('<time'), 'アイコンは時刻の左')
+  }
+  const list = (await get('/pub')).body
+  assert.match(entries(list)[1]!, /href="https:\/\/pleroma\.example\/notice\/2"[^>]*aria-label="Pleroma の投稿"/)
+  assert.equal(count(list, /u-syndication/g), 2)
+  assert.doesNotMatch(list, /javascript:/)
+})
+
+test('保存した画像には表示時の大きさを付け、外部の画像と混ぜて並べられる', async () => {
+  const tall = await insertMedia(1000, 2000)
+  const small = await insertMedia(100, 50)
+  const url = await pub.created({
+    content: ['写真'],
+    photo: [{ value: `https://chroju.dev/pub/media/${tall}`, alt: '縦長' }, `https://chroju.dev/pub/media/${small}`, 'https://img.example.com/a.png?x=1&y=2'],
+  })
+  const images = (body: string) => [...main(body).matchAll(/<img[^>]*>/g)].map((m) => m[0])
+  assert.deepEqual(images((await get('/pub')).body), [
+    `<img class="u-photo" src="/pub/media/${tall}" alt="縦長" width="135" height="270" loading="lazy">`,
+    `<img class="u-photo" src="/pub/media/${small}" alt="" width="100" height="50" loading="lazy">`,
+    '<img class="u-photo" src="https://img.example.com/a.png?x=1&amp;y=2" alt="" loading="lazy" referrerpolicy="no-referrer">',
+  ])
+  const single = await page(url)
+  assert.match(images(single)[0]!, /width="288" height="576"/)
+  assert.ok(single.includes(`<meta property="og:image" content="https://chroju.dev/pub/media/${tall}">`))
+})
+
+test('本文の段落と改行を保ち、URL をリンクにする', async () => {
+  const url = await pub.created({ content: ['1行目\n2行目\n\n参考（https://example.com/a?b=1&c=2）。'] })
+  assert.ok((await page(url)).includes(
+    '<p>1行目<br>2行目</p><p>参考（<a href="https://example.com/a?b=1&amp;c=2" rel="noopener">https://example.com/a?b=1&amp;c=2</a>）。</p>'
+  ))
+})
+
+test('個別ページに、日時、対象の URL、カテゴリー、一覧への戻り先を表示する', async () => {
+  const url = await pub.created({
+    'read-of': [{ type: ['h-cite'], properties: { name: ['書名'], url: ['https://example.com/book'], author: ['著者'] } }],
+    content: ['感想'],
+    category: ['本', 'tech'],
+    published: ['2026-12-29T15:30:00Z'],
+  })
+  const { status, body } = await get(new URL(url).pathname)
+  assert.equal(status, 200)
+  assert.match(body, /<article class="[^"]*h-entry">/)
+  assert.match(body, /<h1 class="pub-title u-read-of h-cite">/)
+  assert.match(body, /datetime="2026-12-30T00:30:00\+09:00">2026-12-30 00:30</)
+  assert.match(body, /class="pub-target"><a href="https:\/\/example\.com\/book" rel="noopener">https:\/\/example\.com\/book</)
+  assert.match(body, /<span class="p-category">本<\/span>, <span class="p-category">tech<\/span>/)
+  assert.match(body, /<a href="\/pub">← 投稿の一覧/)
+  assert.match(body, /p-author h-card/)
+  for (const tag of [
+    '<title>書名 - chroju.dev/pub</title>',
+    `<link rel="canonical" href="${url}">`,
+    '<meta property="og:title" content="書名 - chroju.dev/pub">',
+    '<meta property="og:description" content="感想">',
+    '<meta property="og:type" content="article">',
+    '<meta property="og:image" content="https://chroju.dev/og/site.png">',
+  ]) assert.ok(body.includes(tag), tag)
+})
+
+test('題は、題、本文の先頭、種別と日付の順に決める', async () => {
+  const title = async (properties: Record<string, unknown[]>) => /<title>(.*?) - chroju/.exec(await page(await pub.created(properties)))![1]
+  assert.equal(await title({ name: ['メモの題'], content: ['本文'] }), 'メモの題')
+  assert.equal(await title({ content: [`${'あ'.repeat(39)}👨‍👩‍👧い`] }), `${'あ'.repeat(39)}👨‍👩‍👧…`)
+  assert.equal(await title({ content: ['1行目\n2行目'] }), '1行目 2行目')
+  assert.equal(await title({ photo: ['https://img.example.com/a.png'], published: ['2026-12-29T15:00:00Z'] }), '写真 2026-12-30')
+  assert.equal(await title({ 'bookmark-of': ['https://example.com/no-title'], content: ['感想'] }), 'example.com/no-title')
+  // どの個別ページにも h1 は1つだけある
+  for (const properties of [{ content: ['x'] }, { name: ['n'], content: ['x'] }, { 'watch-of': ['w'], name: ['n'] }] as Record<string, string[]>[]) {
+    assert.equal(count(await page(await pub.created(properties)), /<h1/g), 1)
+  }
+})
+
+test('削除した投稿は 410 になり、一覧と RSS から消える', async () => {
+  const url = await pub.created({ content: ['消す投稿'] })
+  assert.equal((await pub.postJson('/pub/micropub', { action: 'delete', url })).status, 204)
+  const gone = await get(new URL(url).pathname)
+  assert.equal(gone.status, 410)
+  assert.doesNotMatch(gone.body, /消す投稿/)
+  for (const path of ['/pub', '/pub/feed.xml']) assert.doesNotMatch((await get(path)).body, /消す投稿/)
+  // 削除済みの投稿の位置からも、過去へたどれる
+  assert.equal((await get(`/pub?before=${idOf(url)}`)).status, 200)
+
+  const missing = await get('/pub/3222222222222')
+  assert.equal(missing.status, 404)
+  assert.match(missing.body, /お探しのページは見つかりませんでした/)
+  for (const response of [gone, missing]) assert.equal(response.headers.get('Cache-Control'), 'public, max-age=60')
+})
+
+test('どの項目に HTML や不正な URL があっても、文字として表示する', async () => {
+  const xss = `"'><script>alert(1)</script><img src=x onerror=alert(1)>&]]>`
+  const bad = 'javascript:alert(1)//https://example.com'
+  const cite = { type: ['h-cite'] as ['h-cite'], properties: { name: [xss] as [string], url: [bad] as [string], author: [xss] as [string] } }
+  const common = { content: [`${xss}\n\nhttps://example.com/"onmouseover="alert(1)`] as [string], name: [xss] as [string], category: [xss], photo: [{ value: `https://img.example.com/${xss}`, alt: xss }, bad] }
+  const ids = [
+    await insert('note', common),
+    await insert('photo', common),
+    await insert('read', { ...common, 'read-of': [cite] }),
+    await insert('watch', { ...common, 'watch-of': [cite] }),
+    await insert('listen', { ...common, 'listen-of': [cite] }),
+    await insert('bookmark', { ...common, 'bookmark-of': [{ type: ['h-cite'], properties: { url: [`https://example.com/${xss}`] } }] }),
+  ]
+  await insertDelivery(ids[0]!, xss, 'succeeded', `https://example.com/${xss}`)
+  for (const path of ['/pub', ...ids.map((id) => `/pub/${id}`)]) {
+    const { status, body } = await get(path)
+    assert.equal(status, 200)
+    assert.equal(count(body, /<script/g), 4, 'layout() のスクリプトだけ')
+    assert.doesNotMatch(body, /(?:href|src)="javascript/)
+    // 属性値を除いたタグに、入力から来た要素や属性が残っていない
+    assert.doesNotMatch(body.replace(/"[^"]*"/g, '""'), /<img src=x|<[^>]*\son\w+=/)
+  }
+  const { body } = await get('/pub/feed.xml')
+  assert.equal(XMLValidator.validate(body), true)
+  for (const item of new XMLParser({ ignoreAttributes: false }).parse(body).rss.channel.item) {
+    assert.ok(item.title.includes('<script>alert(1)</script>'), 'フィードの題は文字として残る')
+    assert.doesNotMatch(item.description, /<script|<img src=x|href="javascript/)
+  }
+})
+
+test('RSS は、項目がそろった整形式の XML を返す', async () => {
+  const url = await pub.created({
+    'bookmark-of': [{ type: ['h-cite'], properties: { name: ['題 & 名'], url: ['https://example.com/a?x=1&y=2'] } }],
+    content: ['感想'],
+    photo: [{ value: 'https://img.example.com/a.png', alt: '図' }],
+    category: ['tech'],
+    published: ['2026-12-30T12:41:00+09:00'],
+  })
+  await insert('note', { content: ['絵文字👨‍👩‍👧 ]]> \u0000\u0008\u000b\ufffe 片割れ\ud83d'] }, 0)
+  const { headers, body } = await get('/pub/feed.xml')
+  assert.equal(headers.get('Content-Type'), 'application/rss+xml; charset=utf-8')
+  assert.equal(headers.get('X-Content-Type-Options'), 'nosniff')
+  assert.equal(XMLValidator.validate(body), true)
+  assert.doesNotMatch(body, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/)
+  assert.ok(body.isWellFormed())
+
+  const { channel } = new XMLParser({ ignoreAttributes: false }).parse(body).rss
+  assert.equal(channel.title, 'chroju.dev/pub')
+  assert.equal(channel.link, 'https://chroju.dev/pub')
+  assert.equal(channel['atom:link']['@_href'], 'https://chroju.dev/pub/feed.xml')
+  assert.equal(channel['atom:link']['@_rel'], 'self')
+  const [bookmark, note] = channel.item
+  assert.equal(bookmark.title, '題 & 名')
+  assert.equal(bookmark.link, url)
+  assert.deepEqual(bookmark.guid, { '#text': url, '@_isPermaLink': 'true' })
+  assert.equal(bookmark.pubDate, 'Wed, 30 Dec 2026 03:41:00 GMT')
+  assert.equal(bookmark.category, 'tech')
+  assert.equal(
+    bookmark.description,
+    '<p>感想</p><p><a href="https://example.com/a?x=1&amp;y=2">題 &amp; 名</a>（example.com）</p><p><img src="https://img.example.com/a.png" alt="図"></p>'
+  )
+  assert.match(note.title, /^絵文字👨‍👩‍👧 \]\]>/)
+})
+
+test('RSS は種別で絞り込み、新しい50件までを載せる', async () => {
+  const now = Date.now()
+  for (let i = 0; i < 52; i++) await insert('note', { content: [`note-${i}`] }, now - i)
+  await insert('watch', { 'watch-of': [{ type: ['h-cite'], properties: { name: ['映画'] } }] }, now - 99)
+  const titles = (body: string) => [new XMLParser().parse(body).rss.channel.item].flat().map((item) => item.title)
+  const all = titles((await get('/pub/feed.xml')).body)
+  assert.equal(all.length, 50)
+  assert.equal(all[0], 'note-0')
+  const watch = (await get('/pub/feed.xml?type=watch')).body
+  assert.deepEqual(titles(watch), ['映画'])
+  assert.match(watch, /atom:link href="https:\/\/chroju\.dev\/pub\/feed\.xml\?type=watch"/)
+  assert.equal((await get('/pub/feed.xml?type=unknown')).status, 404)
+  // 投稿がなくても整形式
+  assert.equal(XMLValidator.validate((await get('/pub/feed.xml?type=read')).body), true)
+})
+
+test('Micropub Endpoint と RSS を見つけられる', async () => {
+  const { headers, body } = await get('/pub?type=read')
+  assert.equal(headers.get('Link'), '<https://chroju.dev/pub/micropub>; rel="micropub"')
+  assert.ok(body.includes('<link rel="micropub" href="https://chroju.dev/pub/micropub">'))
+  assert.ok(body.includes('<link rel="alternate" type="application/rss+xml" href="https://chroju.dev/pub/feed.xml" title="chroju.dev/pub">'))
+  assert.ok(body.includes('href="https://chroju.dev/pub/feed.xml?type=read" title="読む - chroju.dev/pub"'))
+  assert.ok(body.includes('<link rel="canonical" href="https://chroju.dev/pub?type=read">'))
+})
+
+test('内容が同じなら 304、変われば新しい内容を返す', async () => {
+  const url = await pub.created({ content: ['変更前'] })
+  for (const path of ['/pub', '/pub/feed.xml', new URL(url).pathname]) {
+    const first = await get(path)
+    const etag = first.headers.get('ETag')!
+    assert.match(etag, /^W\/"[^"]+"$/)
+    assert.equal(first.headers.get('Cache-Control'), 'public, max-age=60')
+    for (const known of [etag, etag.slice(2), `"other", ${etag}`]) {
+      const again = await get(path, { 'If-None-Match': known })
+      assert.deepEqual([again.status, again.body, again.headers.get('ETag')], [304, '', etag])
+    }
+    assert.equal((await get(path, { 'If-None-Match': '"other"' })).status, 200)
+  }
+  const { headers } = await get('/pub')
+  await pub.postJson('/pub/micropub', { action: 'update', url, replace: { content: ['変更後'] } })
+  const changed = await get('/pub', { 'If-None-Match': headers.get('ETag')! })
+  assert.equal(changed.status, 200)
+  assert.match(changed.body, /変更後/)
+})
+
+test('CSP のハッシュは、実際のインラインスクリプトとスタイルに一致する', async () => {
+  for (const path of ['/pub', '/pub/3222222222222']) {
+    const { headers, body } = await get(path)
+    const directives = new Map(headers.get('Content-Security-Policy')!.split('; ').map((directive) => {
+      const [name, ...values] = directive.split(' ')
+      return [name!, values]
+    }))
+    const hashes = (tag: string) => [...body.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => `'sha256-${createHash('sha256').update(m[1]!).digest('base64')}'`)
+    const allowed = (name: string) => directives.get(name)!.filter((value) => value.startsWith("'sha256-"))
+    assert.equal(hashes('script').length, 2)
+    assert.deepEqual(allowed('script-src'), hashes('script'))
+    assert.deepEqual(allowed('style-src'), hashes('style'))
+    assert.ok(!headers.get('Content-Security-Policy')!.includes('unsafe-inline'))
+    // 属性に書いたスクリプトとスタイルはハッシュで許可できない
+    assert.doesNotMatch(body, /<[^>]+\s(?:style|on\w+)=/)
+    for (const [name, value] of [['script-src', 'https://*.googletagmanager.com'], ['connect-src', 'https://*.google-analytics.com'], ['img-src', 'https:'], ['default-src', "'none'"]]) {
+      assert.ok(directives.get(name!)!.includes(value!), name)
+    }
+    assert.equal(headers.get('X-Content-Type-Options'), 'nosniff')
+    assert.equal(headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin')
+  }
+  // 外部ファイルとして読むのは、許可した提供元だけ
+  const sources = [...layout({ title: '', url: '', ogImage: '' }, '').matchAll(/<script[^>]* src="([^"]+)"/g)].map((m) => m[1]!)
+  assert.ok(sources.every((src) => src.startsWith('/') || new URL(src).hostname.endsWith('.googletagmanager.com')), sources.join())
+})
