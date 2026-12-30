@@ -42,6 +42,14 @@ Secret `PUB_TOKENS` に `[{"name":"android","sha256":"<hex>","scopes":["create",
 - トークンは `Authorization` ヘッダーかボディの `access_token` で受け付けます。両方あれば 400。クエリ文字列では受け付けません。
 - 認証は `verifyToken(token) → { name, scopes } | null` の1関数に閉じ込め、将来は IndieAuth のトークン検証に差し替えられるようにします。
 
+### ほかのサイトからの利用（CORS）
+
+ブックマークレットなどブラウザ上のクライアントのため、`/pub/micropub` と `/pub/media` に限り、すべてのオリジンからの要求を許可します。Cookie を使わずトークンで認証するため、credentials は許可しません。
+
+- `OPTIONS` に 204 を返し、`Authorization`、`Content-Type`、`Idempotency-Key` ヘッダーを許可します。
+- `Access-Control-Allow-Origin: *` をエラーを含むすべての応答に付け、`Location` をスクリプトから読めるようにします。
+- `/pub/announce` と `/pub/deliveries` はブラウザから呼ばないため、対象にしません。
+
 ## Micropub
 
 ### 作成
@@ -61,36 +69,55 @@ form、multipart、JSON を受け付け、内部では mf2 JSON（`{type, proper
 
 - `*-of` の値は URL 文字列か、`h-cite`（`name`、`url`、`author`）です。URL を持たない書籍などのため、`name` だけの `h-cite` と、URL でない文字列（`name` とみなす）も受け付けます。
 - トップレベルの `name` は、対象のタイトルが未指定なら `*-of` の `h-cite` の `name` として扱います（ブックマークレットからの投稿を簡単にするため）。
-- 対応プロパティ: `content`（プレーンテキスト。`{html}` はタグを除去せず 400）、`name`、`published`、`category`、`photo`、`*-of`、`read-status`。未知のプロパティは保存せず、無視します。`mp-*` は命令として扱い、保存しません。
+- フォームの `content[value]` のような項目は、JSON の `{"value": ...}` と同じ値として扱います。
+- 対応プロパティ: `content`（プレーンテキスト。`{html}` とフォームの `content[html]` は、タグを除去せず 400）、`name`、`published`、`category`、`photo`、`*-of`、`read-status`。未知のプロパティは保存せず、無視します。`mp-*` は命令として扱い、保存しません。JSON では `properties` の外に置いた `mp-*` も受け付けます。
+- `published` は日付と時刻が必要です。オフセットがなければ日本時間とみなし、`+09:00` を付けて保存します。省略時は現在時刻です。未来の日時も受け付け、すぐに公開します（予約投稿は対象外）。
 - `post-status` が `published` 以外、`visibility` が `public` 以外の場合は、意図しない公開を防ぐため 400 にします。
 - `mp-syndicate-to` に未知の配信先があれば 400。指定がなければ配信しません。
 
 ### 更新・削除
 
-- JSON の `replace` / `add` / `delete` に対応します。同じプロパティへの操作の重複は 400。更新後も作成時と同じ検証を行い、種別は再判定します。URL は変わりません。
+- JSON の `replace` / `add` / `delete` に対応します。同じプロパティへの操作の重複は 400。更新後も作成時と同じ検証を行い、種別は再判定します。URL は変わりません。削除済みの投稿の更新は 400。
+- 自動取得したタイトルは、後から指定された `name` で置き換えます。`h-cite` などで利用者が指定済みのタイトルは置き換えないので、変更するには `h-cite` ごと置き換えます。
 - 更新時に `mp-syndicate-to` を指定すると、まだ配信していない配信先だけに配信を追加します。
-- 削除は論理削除で、`undelete` で戻せます。未完了の配信は取り消します。
+- 削除は論理削除で、`undelete` で戻せます。未完了の配信は取り消します。送信中の配信は、SNS での ID を記録できるよう、結果が出るまで残します。
+- `undelete` は取り消した配信を再開しません。再開するには、更新で `mp-syndicate-to` を指定し直します。
 - **編集・削除は配信済みの SNS 投稿には反映しません。** 再試行時の内容は、最初の配信時に確定した内容です。
 
 ### 問い合わせ
 
-`q=config`（`media-endpoint`、`syndicate-to`、`post-types`）、`q=syndicate-to`、`q=source`（`url` 指定と `properties[]`。`url` なしは一覧で、`limit` と `before` に対応）、`q=category`。
+`q=config`（`media-endpoint`、`syndicate-to`、`post-types`）、`q=syndicate-to`、`q=source`（`url` 指定と `properties[]`。`url` なしは一覧で、`limit`（既定20、最大100）と `before` に対応）、`q=category`。削除済みの投稿の `q=source` は 400。
 
 ### エラー
 
-`{"error": "...", "error_description": "..."}`。400 `invalid_request`、401 `unauthorized`、403 `forbidden`、401 `insufficient_scope`。
+`{"error": "...", "error_description": "..."}`。Micropub 以外の API も同じ形で返します。
+
+| 状態 | `error` | 場合 |
+|---|---|---|
+| 400 | `invalid_request` | 入力の誤り。存在しない投稿の更新・削除を含む |
+| 401 | `unauthorized` | トークンがない |
+| 401 | `insufficient_scope` | トークンの scope が足りない |
+| 403 | `forbidden` | トークンが無効 |
+| 404 | `not_found` | パス、画像、配信が存在しない |
+| 405 | `method_not_allowed` | 対応しないメソッド |
+| 409 | `conflict` | ほかの更新との競合、再試行できない配信 |
+| 413 | `invalid_request` | リクエストか画像が大きすぎる |
+| 500 | `server_error` | 内部エラー |
+| 503 | `temporarily_unavailable` | 配信先が未設定の更新通知、画像変換の月間上限 |
 
 ## 入力の検証
 
-- URL は `http` / `https` のみ。userinfo を含む URL、IP アドレスやローカルのホスト名、認証情報らしいクエリ（`access_token`、`token`、`api_key`、`password`、`sig`、`signature`、`X-Amz-*` など）を含む URL は 400 にします。`utm_*`、`fbclid`、`gclid` は取り除きます。
-- 画像は最大 20 MB。JPEG、PNG、WebP、GIF、AVIF をマジックバイトで判定し、SVG は拒否します。Images で長辺 2048px 以下の WebP に変換し、EXIF（位置情報を含む）を除きます。変換に失敗したら保存しません。
+- URL は `http` / `https` のみ。userinfo を含む URL、IP アドレスやローカルのホスト名、認証情報らしいクエリ（`access_token`、`token`、`api_key`、`private_key`、`password`、`passphrase`、`authorization`、`session`、`sig`、`signature`、`X-Amz-*` など。`code` は `state` もある場合だけ）を含む URL は 400 にします。`utm_*`、`fbclid`、`gclid` は取り除きます。
+- 認証情報の検査は、フラグメントと、クエリの値に入った URL（1段だけ復号）にも行います。`content` や更新通知の `summary` の中の http(s) の URL と、タイトルなどの1行の値も対象で、1行の値ではスキームのない URL も調べます。検査の前に、制御文字と表示されない文字を除きます。エラーには項目名だけを示し、値は出しません。
+- 画像は最大 20 MB。JPEG、PNG、WebP、GIF をマジックバイトで判定し、ほかの形式（SVG、AVIF、HEIC など）は 400 にします。Images で長辺 2048px 以下の WebP に変換し、描画に不要なチャンク（EXIF、XMP、C2PA など）を Worker で除きます。変換に失敗したら保存しません。
+- 上限: `content` 50,000文字、タイトルなど1行の値 1,000文字、URL 2,048文字（保存する形で）、`photo` 20件、`category` 100件、`Idempotency-Key` 255文字、`summary` 5,000文字。リクエスト全体は、form と JSON が 1 MB、multipart が 40 MB。
 - `photo` には Pub の Media Endpoint の URL か、外部の URL を指定できます。外部の画像は取得せずリンクとして保存し、SNS へは画像として配信しません。
 - 外部ページのタイトル取得: `*-of` に URL だけがある場合、保存後に対象ページの `<title>` / `og:title` を取得して `h-cite` の `name` を補います。取得は `redirect: "manual"` で各転送先を再検証し、最大3回、5秒、512 KB に制限します。失敗しても投稿と配信は続けます。
 
 ## データモデル
 
 ```sql
-posts(id PK, type, properties JSON, published TEXT, published_at INTEGER, created_at, updated_at, deleted_at, idempotency_key UNIQUE NULL)
+posts(id PK, type, properties JSON, published TEXT, published_at INTEGER, created_at, updated_at, deleted_at, idempotency_key UNIQUE NULL, revision, fetched_name NULL)
 announcements(id PK, url UNIQUE, title, summary, created_at)
 deliveries(id PK, source_type 'post'|'announcement', source_id, target, status, payload JSON NULL, remote_key, attempts, next_attempt_at, lease_until, first_attempt_at, uncertain, last_error, remote_id, remote_url, created_at, updated_at, UNIQUE(source_type, source_id, target))
 delivery_attempts(id PK, delivery_id, started_at, finished_at, outcome, error)
@@ -100,13 +127,19 @@ service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション
 
 時刻は UNIX ミリ秒です。`published` は指定された文字列をオフセット付きのまま残します。日付ごとの表示は日本時間を基準にします。並び順は `published_at DESC, id DESC` です。
 
+- `revision` は変更のたびに変わる一意な値です。同時に行われた変更の一方だけを成功させます。
+- `fetched_name` は、タイトルを自動取得したプロパティ（`bookmark-of` など）です。API では返しません。
+- ID が既存の行や画像と衝突したら、既存のものには触れず、別の ID で保存し直します。
+- 投稿の保存に失敗したら、投稿がないことを確かめてから、一緒に送られた画像を消します。確かめられなければ残します。
+
 ## 配信
 
 - 状態: `pending` → `delivering` → `succeeded` / `pending`（再試行待ち）/ `failed`。ほかに `canceled`。
 - 投稿と配信行は同じ `batch()` で保存します。配信の結果が投稿に影響することはありません。
 - 配信処理は、条件付き UPDATE で行を確保（`lease_until` 5分）してから外部へ送ります。リースが切れた行は結果不明（`uncertain`）として再試行します。
-- 再試行は 15分、30分、1時間、2時間の間隔で、合計5回まで。`Retry-After` があれば従います。400 などの恒久的なエラーは直ちに `failed` にします。
-- 失敗は構造化ログ（`console.error`）と `/pub/deliveries?status=failed` で把握できます。
+- 再試行は 15分、30分、1時間、2時間の間隔で、合計5回まで。Cron の実行時刻のずれで1周期遅れないよう、予定は1分早めます。`Retry-After` があれば従います（最長24時間）。400 などの恒久的なエラーは直ちに `failed` にします。
+- 1回の実行で処理するのは3件まで。無料枠の外部への要求（50件）に収めるためで、残りは次の Cron が処理します。
+- 失敗は構造化ログ（`console.error`）と `/pub/deliveries?status=failed` で把握できます。`/pub/deliveries` は、元の投稿や記事の URL と題も返します。
 
 ### アダプター
 
@@ -126,18 +159,21 @@ interface SyndicationAdapter {
 
 - 投稿単位: `Idempotency-Key`。通知単位: 正規化した URL の一意制約。配信単位: `(source, target)` の一意制約とリース。
 - Bluesky: rkey（TID）と `createdAt` を最初の試行前に保存し、`putRecord` を `swapRecord: null` で呼びます。`InvalidSwap` なら `getRecord` で既存の投稿を確認して成功とします。
-- Pleroma: `Idempotency-Key` を送ります（既定の保持は6時間）。明確に拒否された後は新しいキーを使い、結果不明の後は同じキーを使います。結果不明のまま5時間を超えて再試行するときは、先に自分の最近の投稿を照合します。
+- Pleroma: `Idempotency-Key` を送ります（既定の保持は6時間）。明確に拒否された後は新しいキーを使い、結果不明の後は同じキーを使います。結果不明のまま5時間を超えて再試行するときは、先に自分の最近の投稿を照合します。最初の試行の時刻までさかのぼれず、投稿済みか確認できなければ `failed` にします。
 
 ### SNS での表示
 
 - note / photo: 本文。上限を超える場合は切り詰めてパーマリンクを付けます。
-- bookmark / read / watch / listen: コメント、対象のタイトル、対象の URL。URL がなければパーマリンク。Bluesky ではリンクカードを付けます。
+- bookmark / read / watch / listen: コメント、対象のタイトル、対象の URL。URL がなければパーマリンク。Bluesky ではリンクカードを付けます。画像がある場合は、カードの代わりに画像を付けます。
+- 画像は4枚まで。上限を超えた画像や外部の画像を載せられないときは、パーマリンクを付けます。Bluesky の画像は、未参照のままだと消えるため、試行のたびにアップロードし直します。
 - 更新通知: タイトルと記事 URL。
-- Bluesky は300書記素・画像4枚まで、Pleroma はインスタンスの設定値に従います。
+- 文字数は、Bluesky が300書記素まで、Pleroma はインスタンスの設定値に従います。画像の枚数も、Pleroma の設定値が4枚より少なければそれに従います。
 
 ## 更新通知（`/pub/announce`）
 
-`{url, title, summary?, targets?}`（JSON / form）。`targets` の既定は変数 `ANNOUNCE_TARGETS`。URL のホストは変数 `ANNOUNCE_HOSTS` に限り、`/pub` 以下の URL は拒否します。新規は 202、既に受け付けた URL は 200 で、どちらも配信状態を返します。Pub の一覧と RSS には載せません。
+`{url, title, summary?, targets?}`（JSON / form）。`targets` の既定は変数 `ANNOUNCE_TARGETS`。URL のホストは変数 `ANNOUNCE_HOSTS` に限り、`/pub` 以下の URL は拒否します。新規は 202、既に受け付けた URL は 200 で、どちらも配信状態を返します。配信先が1つも設定されていなければ、何も保存せず 503 を返します（受け付けると、同じ URL を後から通知できないため）。Pub の一覧と RSS には載せません。
+
+URL は https にそろえ、フラグメント、末尾スラッシュ、連続するスラッシュ、計測用のパラメータを除き、パスのパーセントエンコーディングの表記を統一してから比べます。`.html` の有無など、サーバー次第の違いは同じとみなしません。
 
 ## 初期実装の対象外
 

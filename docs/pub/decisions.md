@@ -45,6 +45,10 @@
 
 スマートフォンの写真には位置情報が含まれることがあり、Bluesky には[1枚 2 MB の上限](https://github.com/bluesky-social/atproto/blob/main/packages/api/lexicons/app/bsky/embed/images.json)があります。アップロード時に縮小とメタデータ除去を行い、変換できない画像は保存しません。元画像は残りません。
 
+メタデータの除去は Images に任せず、変換後の WebP から Worker で行います。Images は [WebP の出力にも著作権情報や C2PA を残し](https://developers.cloudflare.com/images/optimization/features/)、binding にはそれを変える設定がありません。画像が変換されずに返ると、位置情報もそのまま残ります。
+
+AVIF は受け付けません。Images の [AVIF の入力は Enterprise プランに限られる](https://developers.cloudflare.com/images/get-started/limits/)ためです。
+
 ## 8. 認証情報らしい URL は保存前に拒否する
 
 閲覧中の URL をワンタップで公開する使い方では、署名付き URL などを誤って公開する危険があります。自動で一部を削ると壊れた URL を記録することになるため、400 で拒否します。
