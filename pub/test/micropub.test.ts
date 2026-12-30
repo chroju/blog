@@ -96,7 +96,8 @@ describe('作成', () => {
     assert.deepEqual((await pub.source(url)).content, [content.replace('\u0000', '')])
     for (const path of [new URL(url).pathname, '/pub', '/pub/feed.xml']) {
       const body = await (await pub.request(path)).text()
-      assert.doesNotMatch(body, /<script|<img/)
+      // ページ自体のスクリプトと画像は除く
+      assert.doesNotMatch(body, /<\/title><script>|<script>alert|<img src=x/)
       assert.match(body, /&lt;script&gt;/)
     }
   })
