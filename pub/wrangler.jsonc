@@ -15,7 +15,7 @@
     {
       "binding": "DB",
       "database_name": "chroju-dev-pub",
-      // PLACEHOLDER: デプロイ前に `wrangler d1 create chroju-dev-pub` が返す ID へ置き換える
+      // PLACEHOLDER: デプロイ前に Terraform の出力 pub_d1_database_id へ置き換える（infra/README.md）
       "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }

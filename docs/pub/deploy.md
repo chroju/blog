@@ -10,7 +10,7 @@ Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります�
 
 | 作業 | 理由 |
 |---|---|
-| D1 と R2 の作成、R2 の有効化 | Cloudflare アカウントでの操作。R2 は契約の手続きを含む |
+| HCP Terraform の workspace と変数の設定、適用の承認 | Cloudflare の API トークンを扱い、D1 と R2 を作る |
 | Secrets の登録 | トークンと SNS の認証情報を扱う |
 | Bluesky の app password、Pleroma のトークンの発行 | SNS アカウントでの操作 |
 | Cloudflare の API トークンの権限の変更、GitHub の Secrets の登録 | デプロイの権限を決める |
@@ -20,24 +20,13 @@ Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります�
 
 ## 初期設定
 
-### 1. D1 を作る
+### 1. D1 と R2 を作る
 
-```sh
-npx wrangler login
-npx wrangler d1 create chroju-dev-pub --location apac
-```
+D1 と R2 は Terraform で作ります。[infra/README.md](../../infra/README.md#最初の1回だけ行う作業) の手順で、HCP Terraform の workspace を用意して適用します。R2 の無料枠を超えた分は課金されます。バケットは非公開のままにします。画像は Worker が配信します。
 
-表示された `database_id` を、`pub/wrangler.jsonc` の仮の値 `00000000-0000-0000-0000-000000000000` と置き換えてコミットします。設定ファイルへの自動追加を提案されたら断ります（binding は定義済みです）。
+### 2. D1 の ID を設定する
 
-### 2. R2 を有効にして、バケットを作る
-
-[ダッシュボードの Storage & databases → R2 → Overview で、契約の手続きを完了します](https://developers.cloudflare.com/r2/get-started/)。無料枠を超えた分は課金されます。
-
-```sh
-npx wrangler r2 bucket create chroju-dev-pub-media
-```
-
-バケットは非公開のままにします。画像は Worker が配信します。
+Terraform の出力 `pub_d1_database_id` を、`pub/wrangler.jsonc` の仮の値 `00000000-0000-0000-0000-000000000000` と置き換えて、`main` にマージします。
 
 ### 3. Images
 
@@ -46,8 +35,11 @@ npx wrangler r2 bucket create chroju-dev-pub-media
 ### 4. マイグレーションを適用する
 
 ```sh
+npx wrangler login
 npx wrangler d1 migrations apply DB --remote -c pub/wrangler.jsonc
 ```
+
+GitHub Actions からデプロイする場合は、デプロイの前に自動で適用されるため、省略できます。
 
 ### 5. `PUB_TOKENS` を登録する
 
@@ -323,7 +315,7 @@ rclone copy r2:chroju-dev-pub-media ./pub-media-backup
    npx wrangler d1 execute chroju-dev-pub-restored --remote --file pub-backup.sql
    ```
 
-   件数を確かめてから、`pub/wrangler.jsonc` の `database_name` と `database_id` を書き換えます。
+   件数を確かめてから、`pub/wrangler.jsonc` の `database_name` と `database_id` を書き換えます。復旧後に、Terraform の管理対象も新しいデータベースに切り替えます。`infra/pub.tf` の名前を書き換えるだけでは作り直しとみなされ、`prevent_destroy` で失敗します。古いデータベースは [`removed` ブロック](https://developer.hashicorp.com/terraform/language/block/removed)（`destroy = false`）で削除せずに管理から外し、新しいデータベースは [`import` ブロック](https://developer.hashicorp.com/terraform/language/block/import)で取り込みます。
 3. 未完了の配信を取り消します。`<データベース名>` は、戻したデータベースの名前です。
 
    ```sh
@@ -362,7 +354,8 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 | Pub のトークン | 1. 新しいトークンを加えた JSON を `PUB_TOKENS` に登録する。2. クライアントを切り替えた後、古いトークンを除いた JSON を登録し直す |
 | Bluesky | 新しい app password を発行し、`BLUESKY_APP_PASSWORD` を登録し直してから、古いものを削除する |
 | Pleroma | 新しいトークンを発行し、`PLEROMA_ACCESS_TOKEN` を登録し直してから、古いものを取り消す |
-| Cloudflare の API トークン | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
+| Cloudflare の API トークン（GitHub Actions 用） | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
+| Cloudflare の API トークン（Terraform 用） | 新しいトークンを HCP Terraform の workspace の環境変数 `CLOUDFLARE_API_TOKEN` に登録してから、古いものを削除する |
 
 漏えい後は、`GET /pub/micropub?q=source` と `/pub/deliveries` で、覚えのない投稿と配信がないかを確認します。
 
