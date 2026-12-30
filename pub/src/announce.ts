@@ -7,7 +7,7 @@ import type { Env } from './env.ts'
 import { HttpError, badRequest, json, singleField, stringField } from './http.ts'
 import { parseTargets } from './targets.ts'
 import { cleanLine, cleanText } from './text.ts'
-import { normalizePublicUrl } from './url.ts'
+import { assertNoCredentials, assertNoCredentialsInLine, normalizePublicUrl } from './url.ts'
 
 /**
  * 記事 URL を、重複を判定できる形にそろえる。
@@ -18,7 +18,15 @@ export function normalizeAnnouncementUrl(raw: string, env: Pick<Env, 'BASE_URL' 
   url.protocol = 'https:'
   url.hash = ''
   if (!(env.ANNOUNCE_HOSTS as readonly string[]).includes(url.host)) throw badRequest('url のホストは更新通知の対象ではありません')
-  url.pathname = url.pathname.replace(/\/+$/, '') || '/'
+  // RFC 3986 で等価とされる表記の違いをなくす。.html の有無のように、サーバー次第のものは推測しない
+  url.pathname =
+    url.pathname
+      .replace(/%[0-9a-f]{2}/gi, (encoded) => {
+        const char = String.fromCharCode(Number.parseInt(encoded.slice(1), 16))
+        return /[A-Za-z0-9\-._~]/.test(char) ? char : encoded.toUpperCase()
+      })
+      .replace(/\/{2,}/g, '/')
+      .replace(/\/$/, '') || '/'
 
   if (url.host === new URL(env.BASE_URL).host) {
     let path: string
@@ -46,6 +54,8 @@ export async function handleAnnounce(request: Request, env: Env, ctx: ExecutionC
   const title = cleanLine(rawTitle)
   const summary = cleanText(singleField(body, 'summary') ?? '').trim()
   if (!title) throw badRequest('title が必要です')
+  assertNoCredentialsInLine(title, 'title')
+  assertNoCredentials(summary, 'summary')
   if (title.length > 1_000 || summary.length > 5_000) throw badRequest('title か summary が長すぎます')
 
   const explicit = stringField(body, 'targets')

@@ -24,6 +24,9 @@ describe('更新通知', () => {
       'https://chroju.dev/blog/a?utm_source=rss&utm_medium=feed',
       'https://chroju.dev/blog/a?fbclid=x&gclid=y',
       'https://chroju.dev/blog/a?',
+      'https://chroju.dev//blog///a//',
+      'https://chroju.dev/%62log/%61',
+      'https://chroju.dev/blog/\u200ba',
     ]) {
       const again = await announce({ url, title: '別の題' })
       assert.deepEqual([again.status, again.body.id], [200, first.body.id], url)
@@ -31,6 +34,18 @@ describe('更新通知', () => {
     }
     assert.equal(await pub.count('announcements'), 1)
     assert.equal(await pub.count('deliveries'), 2)
+  })
+
+  test('パーセントエンコーディングの表記の違いを同じ URL とみなす', async () => {
+    const urls = ['https://chroju.dev/blog/日本-_.~', 'https://chroju.dev/blog/%e6%97%a5%e6%9c%ac%2d%5F%2e%7e', 'https://chroju.dev/blog/%E6%97%A5%E6%9C%AC-_.~']
+    const results = []
+    for (const url of urls) results.push(await announce({ url, title: 'x' }))
+    assert.deepEqual(results.map((r) => r.status), [202, 200, 200])
+    assert.equal(results[0]!.body.url, 'https://chroju.dev/blog/%E6%97%A5%E6%9C%AC-_.~')
+    // 予約文字の %2F は / と等価ではなく、.html の有無もサーバー次第なので区別する
+    for (const path of ['s/t', 's%2ft', 's/t.html']) {
+      assert.equal((await announce({ url: `https://chroju.dev/blog/${path}`, title: 'x' })).status, 202, path)
+    }
   })
 
   test('同時に届いても1件だけ保存する', async () => {
@@ -67,6 +82,10 @@ describe('更新通知', () => {
       { url: 'https://chroju.dev/pub/3222222222222', title: 'x' },
       { url: 'https://chroju.dev/%70ub/3222222222222', title: 'x' },
       { url: 'https://chroju.dev/blog/x?token=y', title: 'x' },
+      { url: 'https://chroju.dev//pub/3222222222222', title: 'x' },
+      { url: 'https://chroju.dev/blog/x', title: 'https://chroju.dev/?token=y' },
+      { url: 'https://chroju.dev/blog/x', title: 'x', summary: '下書き https://chroju.dev/?token=y' },
+      { url: `https://chroju.dev/blog/${'x'.repeat(2048)}`, title: 'x' },
     ]) {
       await assertError(await pub.postJson('/pub/announce', body), 400)
     }
@@ -102,6 +121,30 @@ describe('配信状態', () => {
     assert.deepEqual([row!.status, row!.attempts, row!.payload, row!.remote_key, row!.uncertain], ['pending', 0, '{"a":1}', 'k', 1])
     assert.ok(row!.next_attempt_at)
     await assertError(await retry(failed[0].id), 409, 'conflict')
+  })
+
+  test('元の投稿と記事の URL と題を添える', async () => {
+    const post = await pub.created({ 'bookmark-of': ['https://example.com/'], name: ['ページの題'], 'mp-syndicate-to': ['bluesky'] })
+    const { body } = await announce({ url: 'https://chroju.dev/blog/source', title: '記事の題', targets: ['bluesky'] })
+    const [announced, posted] = await list('?limit=2')
+    assert.deepEqual(announced.source, { type: 'announcement', id: body.id, url: 'https://chroju.dev/blog/source', title: '記事の題' })
+    assert.deepEqual(posted.source, { type: 'post', id: idOf(post), url: post, title: 'ページの題' })
+  })
+
+  test('空のボディなら Content-Type があっても再試行できる', async () => {
+    const url = await pub.created({ content: ['x'], 'mp-syndicate-to': ['bluesky'] })
+    const id = await pub.db.prepare('SELECT id FROM deliveries WHERE source_id = ?').bind(idOf(url)).first<string>('id')
+    const send = (init: RequestInit) => pub.request(`/pub/deliveries/${id}/retry`, { method: 'POST', ...init })
+    const Authorization = `Bearer ${TOKEN}`
+    for (const type of ['application/json', 'application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain']) {
+      await pub.db.prepare(`UPDATE deliveries SET status = 'failed' WHERE id = ?`).bind(id).run()
+      assert.equal((await send({ headers: { Authorization, 'Content-Type': type } })).status, 202, type)
+    }
+    await pub.db.prepare(`UPDATE deliveries SET status = 'failed' WHERE id = ?`).bind(id).run()
+    await assertError(await send({ headers: { 'Content-Type': 'application/json' } }), 401, 'unauthorized')
+    const body = new URLSearchParams({ access_token: TOKEN })
+    await assertError(await send({ headers: { Authorization }, body }), 400)
+    assert.equal((await send({ body })).status, 202)
   })
 
   test('削除した投稿の配信は再試行しない', async () => {

@@ -9,7 +9,7 @@ import {
   READ_STATUSES,
   type ReadStatus,
 } from '../types.ts'
-import { normalizePublicUrl } from '../url.ts'
+import { assertNoCredentials, assertNoCredentialsInLine, looksLikeUrl, normalizePublicUrl } from '../url.ts'
 
 /** mf2 の properties。値は未検証 */
 export type RawProperties = Map<string, unknown[]>
@@ -35,11 +35,8 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
   const { published, publishedAt } = parsePublished(single(raw, 'published') ?? defaultPublished)
   const properties: PostProperties = { published: [published] }
 
-  const content = single(raw, 'content')
-  if (content !== undefined) {
-    if (isRecord(content) && 'html' in content) throw badRequest('content の html には対応していません。プレーンテキストで指定してください')
-    properties.content = [limited(cleanText(text(content, 'content')), 'content', MAX_CONTENT)]
-  }
+  const content = parseContent(single(raw, 'content'))
+  if (content !== undefined) properties.content = [content]
 
   for (const property of CITE_PROPERTIES) {
     const value = single(raw, property)
@@ -49,7 +46,7 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
 
   const name = single(raw, 'name')
   if (name !== undefined) {
-    const line = limited(cleanLine(text(name, 'name')), 'name', MAX_LINE)
+    const line = publicLine(text(name, 'name'), 'name')
     const cite = type === 'note' || type === 'photo' ? undefined : properties[`${type}-of`]?.[0]
     // ブックマークレットは name にページのタイトルを入れて送れば済む
     if (cite && !cite.properties.name) cite.properties.name = [line]
@@ -73,6 +70,16 @@ export function normalizePost(raw: RawProperties, defaultPublished: string): Nor
 
   if (type === 'note' && !properties.content) throw badRequest('content が必要です')
   return { type, properties, publishedAt }
+}
+
+function parseContent(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (isRecord(value) && 'html' in value) throw badRequest('content の html には対応していません。プレーンテキストで指定してください')
+  const plain = isRecord(value) && Object.keys(value).join() === 'value' ? value.value : value
+  if (isBlank(plain)) return undefined
+  const content = limited(cleanText(text(plain, 'content')), 'content', MAX_CONTENT)
+  assertNoCredentials(content, 'content')
+  return content
 }
 
 function discoverType(raw: RawProperties, properties: PostProperties): PostType {
@@ -118,6 +125,13 @@ function limited(value: string, label: string, max: number): string {
   return value
 }
 
+/** タイトルなど、公開する1行の文字列 */
+function publicLine(value: string, label: string): string {
+  const line = limited(cleanLine(value), label, MAX_LINE)
+  assertNoCredentialsInLine(line, label)
+  return line
+}
+
 const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?$/
 
 function parsePublished(value: unknown): { published: string; publishedAt: number } {
@@ -143,17 +157,12 @@ export function nowInJapan(now: number): string {
   return `${new Date(now + 9 * 3_600_000).toISOString().slice(0, 19)}+09:00`
 }
 
-/** "Re:" で始まる書名などを URL と誤認しないよう、`//` を伴うものと危険なスキームだけを URL とみなす */
-function looksLikeUrl(value: string): boolean {
-  return /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:https?|javascript|data|vbscript|file|blob):)/i.test(value)
-}
-
 function parseCite(value: unknown, property: string): HCite {
   if (typeof value === 'string') {
     const trimmed = value.trim()
     return looksLikeUrl(trimmed)
       ? { type: ['h-cite'], properties: { url: [normalizePublicUrl(trimmed, property)] } }
-      : { type: ['h-cite'], properties: { name: [limited(cleanLine(trimmed), property, MAX_LINE)] } }
+      : { type: ['h-cite'], properties: { name: [publicLine(trimmed, property)] } }
   }
   if (!isRecord(value) || !Array.isArray(value.type) || value.type[0] !== 'h-cite' || !isRecord(value.properties)) {
     throw badRequest(`${property} は URL、文字列、h-cite のいずれかにしてください`)
@@ -161,10 +170,10 @@ function parseCite(value: unknown, property: string): HCite {
   const raw = toRawProperties(value.properties)
   const cite: HCite = { type: ['h-cite'], properties: {} }
   const name = single(raw, 'name')
-  if (name !== undefined) cite.properties.name = [limited(cleanLine(text(name, `${property} の name`)), `${property} の name`, MAX_LINE)]
+  if (name !== undefined) cite.properties.name = [publicLine(text(name, `${property} の name`), `${property} の name`)]
   const url = single(raw, 'url')
   if (url !== undefined) cite.properties.url = [normalizePublicUrl(text(url, `${property} の url`), property)]
-  const author = values(raw, 'author').map((entry) => limited(cleanLine(authorName(entry, property)), `${property} の author`, MAX_LINE))
+  const author = values(raw, 'author').map((entry) => publicLine(authorName(entry, property), `${property} の author`))
   // 共著者は1つの文字列にまとめて保存する
   if (author.length) cite.properties.author = [author.join(', ')]
   if (!cite.properties.name && !cite.properties.url) throw badRequest(`${property} の h-cite には name か url が必要です`)
@@ -187,6 +196,7 @@ function parsePhotos(raw: RawProperties): (string | Photo)[] {
     const url = normalizePublicUrl(text(source, 'photo'), 'photo')
     const altValue = isRecord(value) ? (value.alt ?? '') : (alts[index] ?? '')
     const alt = limited(cleanText(text(altValue, 'photo の alt')).trim(), 'photo の alt', MAX_LINE)
+    assertNoCredentialsInLine(alt, 'photo の alt')
     return [alt ? { value: url, alt } : url]
   })
   if (photos.length > MAX_PHOTOS) throw badRequest(`photo は${MAX_PHOTOS}件までです`)
