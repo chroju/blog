@@ -4,5 +4,5 @@
     // テストは Node.js で動き、src の一部を直接 import するため両方の型が要る
     "types": ["node", "../worker-configuration.d.ts"]
   },
-  "include": ["./**/*.ts"]
+  "include": ["./**/*.ts", "../scripts/**/*.ts"]
 }

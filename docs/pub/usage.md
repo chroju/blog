@@ -15,44 +15,25 @@ Pub への投稿、更新、配信の操作はすべて API で行います。AP
 
 ## トークン
 
-### 発行
+### 発行と登録
 
-クライアントごとに1つ発行し、必要な scope だけを付けます。1つ漏れても、ほかのクライアントに影響せず無効にできます。
-
-```sh
-openssl rand -hex 32
-```
-
-表示された値がトークンです。クライアントに設定し、控えはパスワードマネージャーに保存します。Pub に登録するのは、トークンの SHA-256 ハッシュです。次のコマンドは、入力したトークンを画面にもシェルの履歴にも残しません（bash と zsh で使えます）。
+クライアントごとに1つ発行し、必要な scope だけを付けます。1つ漏れても、ほかのクライアントに影響せず無効にできます。初めて使うときは、先に `npm ci` と `npx wrangler login` を実行します。
 
 ```sh
-read -rs PUB_TOKEN
-printf '%s' "$PUB_TOKEN" | openssl dgst -sha256 -r | cut -d ' ' -f 1
+npm run pub:token add admin all              # すべての scope
+npm run pub:token add android create,media   # 名前と、必要な scope をコンマ区切りで
+npm run pub:token list                       # 一覧
+npm run pub:token remove android             # 無効にする
 ```
 
-`echo` は末尾に改行を加え、ハッシュが変わるため使いません。
+`add` は、トークンを発行して本番の Secret `PUB_TOKENS` に登録し、トークンを1度だけ表示します。クライアントに設定し、控えはパスワードマネージャーに保存します。
 
-### 登録
-
-Secret `PUB_TOKENS` に、すべてのトークンを1つの JSON 配列で登録します。
-
-```json
-[
-  {"name": "browser", "sha256": "<トークンのハッシュ>", "scopes": ["create"]},
-  {"name": "android", "sha256": "<トークンのハッシュ>", "scopes": ["create"]},
-  {"name": "blog-ci", "sha256": "<トークンのハッシュ>", "scopes": ["announce"]},
-  {"name": "admin", "sha256": "<トークンのハッシュ>", "scopes": ["create", "update", "delete", "media", "read", "deliver", "announce"]}
-]
-```
-
-```sh
-npx wrangler secret put PUB_TOKENS -c pub/wrangler.jsonc
-```
-
-- 入力を求められたら、JSON を改行のない1行にして貼り付けます。
-- 登録した値は[後から読み出せません](https://developers.cloudflare.com/workers/configuration/secrets/)。追加や削除のたびに全体を登録し直すので、JSON もパスワードマネージャーに保存します。
-- `wrangler secret put` は[新しいバージョンを作り、すぐにデプロイします](https://developers.cloudflare.com/workers/configuration/secrets/#via-wrangler)。
-- 値の上限は [5 KB](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits) です。上の形なら30件ほど入ります。
+- Pub に登録するのは、トークンの SHA-256 ハッシュです。
+- Secret は[後から読み出せない](https://developers.cloudflare.com/workers/configuration/secrets/)ため、名前、ハッシュ、scope の一覧を `~/.config/chroju-dev-pub/tokens.json` に保存します。トークン自体は含みません。
+- 別の環境で操作するときは、このファイルをコピーします。複数の環境で別々に追加すると、後から登録した側の一覧で上書きされます。
+- ファイルを失ったときは、`npm run pub:token reset` ですべてのトークンを無効にし、発行し直します。
+- 変更は[すぐに本番へ反映されます](https://developers.cloudflare.com/workers/configuration/secrets/#via-wrangler)。
+- Secret の上限は [5 KB](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits) です。30件ほど登録できます。
 
 ### scope
 
@@ -577,7 +558,7 @@ IFTTT が使えないときは、記事を公開した後に [curl](#更新通�
 
 ## ローカルで試す
 
-`pub/.dev.vars` を作り、試験用のトークンを登録します。このファイルは gitignore の対象です。
+`pub/.dev.vars` を作り、試験用のトークンを登録します。ハッシュは `printf '%s' <トークン> | openssl dgst -sha256 -r` で求めます。このファイルは gitignore の対象です。
 
 ```text
 PUB_TOKENS='[{"name":"local","sha256":"<トークンのハッシュ>","scopes":["create","update","delete","media","read","deliver","announce"]}]'

@@ -43,13 +43,11 @@ GitHub Actions からデプロイする場合は、デプロイの前に自動�
 
 ### 5. `PUB_TOKENS` を登録する
 
-トークンの発行方法と JSON の形は [usage.md](usage.md#トークン) にあります。
-
 ```sh
-npx wrangler secret put PUB_TOKENS -c pub/wrangler.jsonc
+npm run pub:token add admin all
 ```
 
-Worker がまだないため、新しく作るかを尋ねられます。作成して構いません。route はデプロイするまで設定されません。
+トークンの発行から登録までを行います。詳しくは [usage.md](usage.md#トークン) にあります。Worker がまだないため、空の Worker が作られます。route はデプロイするまで設定されません。
 
 SNS の認証情報は、[最初の確認](#8-デプロイ後の確認)が終わってから登録します。それまでは SNS に投稿できません。
 
@@ -347,11 +345,11 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 
 ## トークンの交換
 
-漏えいが疑われるときは、すぐに手順2で該当するトークンを除いて登録します。
+漏えいが疑われるときは、すぐに `npm run pub:token remove` で該当するトークンを無効にします。
 
 | 対象 | 手順 |
 |---|---|
-| Pub のトークン | 1. 新しいトークンを加えた JSON を `PUB_TOKENS` に登録する。2. クライアントを切り替えた後、古いトークンを除いた JSON を登録し直す |
+| Pub のトークン | 1. `npm run pub:token add` で別の名前のトークンを発行する。2. クライアントを切り替えた後、`npm run pub:token remove` で古いトークンを無効にする |
 | Bluesky | 新しい app password を発行し、`BLUESKY_APP_PASSWORD` を登録し直してから、古いものを削除する |
 | Pleroma | 新しいトークンを発行し、`PLEROMA_ACCESS_TOKEN` を登録し直してから、古いものを取り消す |
 | Cloudflare の API トークン（GitHub Actions 用） | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
