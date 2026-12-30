@@ -3,7 +3,7 @@ import { describe, test } from 'node:test'
 import { TOKEN, assertError, idOf, mockNetwork, startPub } from './helper.ts'
 
 mockNetwork()
-const pub = startPub()
+const pub = startPub({ pauseDelivery: true })
 const announce = async (body: unknown): Promise<{ status: number; body: any }> => {
   const response = await pub.postJson('/pub/announce', body)
   return { status: response.status, body: await response.json() }

@@ -17,7 +17,14 @@ function tokenEntry(name: string, token: string, scopes: string[]) {
   return { name, sha256: createHash('sha256').update(token).digest('hex'), scopes }
 }
 
-type Outbound = (url: string, init: { headers: Headers; redirect: string | undefined }) => Response | Promise<Response>
+interface OutboundInit {
+  method: string
+  headers: Headers
+  redirect: string | undefined
+  /** 本文を読む。読まなければ、相手が受け取らなかったのと同じになる */
+  body(): Promise<Buffer<ArrayBuffer>>
+}
+type Outbound = (url: string, init: OutboundInit) => Response | Promise<Response>
 
 /**
  * Worker が外へ送る要求はテストプロセスの globalThis.fetch を通る。
@@ -31,7 +38,12 @@ export function mockNetwork() {
     globalThis.fetch = async (input, init) => {
       const url = input instanceof Request ? input.url : String(input)
       requests.push(url)
-      return handler(url, { headers: new Headers(init?.headers as Headers), redirect: init?.redirect })
+      return handler(url, {
+        method: init?.method ?? 'GET',
+        headers: new Headers(init?.headers as Headers),
+        redirect: init?.redirect,
+        body: async () => Buffer.from(await new Response(init?.body).arrayBuffer()),
+      })
     }
   })
   after(() => {
@@ -46,7 +58,8 @@ export function mockNetwork() {
   }
 }
 
-export function startPub(options: { secrets?: Record<string, string> } = {}) {
+/** pauseDelivery を指定すると、配信処理が行を確保できなくなり、配信行は pending のまま残る */
+export function startPub(options: { secrets?: Record<string, string>; pauseDelivery?: boolean } = {}) {
   const server = createTestHarness({
     root: new URL('..', import.meta.url).pathname,
     workers: [
@@ -74,6 +87,11 @@ export function startPub(options: { secrets?: Record<string, string> } = {}) {
     await server.listen()
     await worker.applyD1Migrations('DB')
     env = await worker.getEnv()
+    if (options.pauseDelivery) {
+      await env.DB.prepare(
+        `CREATE TRIGGER pause_delivery BEFORE UPDATE ON deliveries WHEN NEW.status = 'delivering' AND NEW.attempts > OLD.attempts BEGIN SELECT RAISE(IGNORE); END`
+      ).run()
+    }
   })
   after(() => server.close())
 
