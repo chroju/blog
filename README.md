@@ -85,7 +85,7 @@ main ブランチへの push で GitHub Actions が `npm run build` → `wrangle
 `https://chroju.dev/pub` で公開する、読んだ記事や短文などの記録。[Micropub](https://www.w3.org/TR/micropub/) で投稿し、Bluesky と Pleroma へ配信できる。ブログとは別の Worker（`pub/`）で動き、D1 と R2 を使う。
 
 - [使い方](docs/pub/usage.md)（curl、ユーザースクリプト、Android、更新通知）
-- [デプロイと運用](docs/pub/deploy.md)
+- [デプロイと運用](docs/pub/deploy.md)、[Terraform](infra/README.md)（D1 と R2）
 - [設計](docs/pub/design.md)、[設計判断](docs/pub/decisions.md)、[Micropub の対応状況](docs/pub/micropub-conformance.md)
 
 ```bash

@@ -38,7 +38,7 @@ jobs:
             exit 1
           fi
           if grep -q '"database_id": *"00000000-0000-0000-0000-000000000000"' pub/wrangler.jsonc; then
-            echo "::error file=pub/wrangler.jsonc::database_id が仮の値です。docs/pub/deploy.md の手順で D1 を作成し、ID を設定してください"
+            echo "::error file=pub/wrangler.jsonc::database_id が仮の値です。infra/README.md の手順で D1 を作成し、ID を設定してください"
             exit 1
           fi
 

@@ -21,6 +21,9 @@ tsconfig.tsbuildinfo
 .wrangler/
 .dev.vars*
 
+# Terraform
+.terraform/
+
 # debug
 npm-debug.log*
 

@@ -87,3 +87,9 @@ URL は表示するときにリンクにします。
 ブログは `main` への push でデプロイしますが、Pub は `workflow_dispatch` だけで動かします。最初のデプロイには D1、R2、Secrets の準備が必要で、本番への公開は所有者が判断するためです。`database_id` が仮の値の間は、ワークフローが途中で止まります。
 
 CI では Pub の検証を別のジョブにします。Pub の失敗とブログの失敗を見分けられます。
+
+## 14. D1 と R2 は Terraform で作る
+
+Worker が使うリソースは Terraform、Worker 自体は Wrangler で管理します。D1 と R2 の変更は適用前に plan で確認でき、`prevent_destroy` で原本の削除も防げます。Worker まで Terraform で管理すると、ビルドと `wrangler.jsonc` の設定が二重になるため、含めません。
+
+state と実行は HCP Terraform に置きます。Cloudflare のトークンを手元や GitHub に置かずに済みます。適用は手動で承認します。Secrets は値が state に残るため、Terraform では扱いません。
