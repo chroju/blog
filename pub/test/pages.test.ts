@@ -66,7 +66,7 @@ test('6種類の投稿を、題、画像、本文、動詞と出典、時刻の�
   assert.equal(list.length, 6)
   const [photo, listen, watch, read, bookmark, note] = list as [string, string, string, string, string, string]
 
-  assert.match(bookmark, /記事の題[\s\S]*<img[\s\S]*<p>感想<\/p>[\s\S]*<span>example\.com<\/span>[\s\S]*>02:00</)
+  assert.match(bookmark, /記事の題[\s\S]*<img[\s\S]*<p>感想<\/p>[\s\S]*<span><img class="pub-favicon" src="https:\/\/www\.google\.com\/s2\/favicons\?sz=32&amp;domain=www\.example\.com" alt=""[^>]* referrerpolicy="no-referrer">example\.com<\/span>[\s\S]*>02:00</)
   assert.match(bookmark, /u-bookmark-of h-cite"><a class="p-name u-url" href="https:\/\/www\.example\.com\/a" rel="noopener">記事の題</)
   assert.match(read, /u-read-of h-cite"><span class="p-name">書名<\/span><data class="p-author" value="著者名">/)
   assert.match(read, /<span>読書中 · 著者名<\/span>/)
@@ -96,19 +96,27 @@ test('日本時間の日付でまとめ、新しい順に並べる', async () =>
   ])
 })
 
-test('種別で絞り込み、選択中の種別と RSS を示す', async () => {
+test('ファビコンは、対象に URL がある投稿だけに、出典の直前へ付ける', async () => {
+  const cite = (properties: object) => [{ type: ['h-cite'], properties }]
+  const withUrl = await pub.created({ 'read-of': cite({ name: ['書名'], author: ['著者名'], url: ['https://books.example.com:8443/1'] }), 'read-status': ['finished'] })
+  const withoutUrl = await pub.created({ 'read-of': cite({ name: ['書名'], author: ['著者名'] }), 'read-status': ['finished'] })
+  const single = await page(withUrl)
+  assert.match(single, /<span>読んだ · <img class="pub-favicon" src="[^"]*;domain=books\.example\.com"[^>]*>著者名<\/span>/)
+  // ブログの article p img の余白と枠線を打ち消す
+  assert.match(single, /\.pub-favicon\{[^}]*margin:0 \.35rem 0 0;border:0/)
+  assert.doesNotMatch(main(await page(withoutUrl)), /pub-favicon/)
+})
+
+test('種別で絞り込み、その種別の RSS を示す', async () => {
   for (const type of POST_TYPES) await insert(type, { content: [`本文-${type}`] })
   for (const type of POST_TYPES) {
     const { body } = await get(`/pub?type=${type}`)
     assert.deepEqual([...body.matchAll(/本文-(\w+)/g)].map((m) => m[1]), [type])
-    assert.match(body, new RegExp(`href="/pub\\?type=${type}" aria-current="page"`))
-    assert.equal(count(main(body), /aria-current/g), 1)
-    assert.match(body, new RegExp(`class="pub-rss" href="/pub/feed.xml\\?type=${type}"`))
+    assert.match(body, new RegExp(`class="pub-rss"><a href="/pub/feed.xml\\?type=${type}"`))
   }
   const { body } = await get('/pub')
-  assert.deepEqual([...body.matchAll(/<nav class="pub-nav"[\s\S]*?<\/nav>/g)][0]![0].replace(/<[^>]+>/g, '|').split('|').filter(Boolean), [
-    'すべて', 'メモ', 'ブックマーク', '読む', '見る', '聴く', '写真', 'RSS',
-  ])
+  assert.match(body, /class="pub-rss"><a href="\/pub\/feed\.xml">RSS</)
+  assert.doesNotMatch(main(body), /\?type=/)
   for (const query of ['type=unknown', 'type=', 'type=toString', 'before=x', 'before=', 'before=3222222222222', 'type=note&before=3222222222222']) {
     assert.equal((await get(`/pub?${query}`)).status, 404, query)
   }

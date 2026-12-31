@@ -4,7 +4,7 @@ import { type MediaRecord, getMedia, listDeliveriesBySource } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
 import { type Delivery, type Post, citeOf, mediaUrl } from '../types.ts'
-import { japanTime, paragraphs, photosOf, safeUrl, sourceOf, titleOf, truncate } from './text.ts'
+import { japanTime, paragraphs, photosOf, safeUrl, sourceParts, targetHost, titleOf, truncate } from './text.ts'
 
 /** 一覧に表示する本文の上限 */
 export const MAX_LIST_CONTENT = 1_000
@@ -66,7 +66,18 @@ ${photos(post, env, related, single)}
 ${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
 ${content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)}
 ${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを読む</a></p>`)}
-<p class="pub-meta"><span>${sourceOf(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
+<p class="pub-meta"><span>${source(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
+}
+
+/** 動詞と出典。出典がページなら、そのサイトのファビコンを付ける */
+function source(post: Post): Raw {
+  const { verb, from } = sourceParts(post)
+  const host = targetHost(post)
+  // 取得と形式の変換を Pub で行わずに済むよう、Google の取得サービスを使う。見つからないサイトには既定の画像が返る
+  const icon =
+    host &&
+    raw(html`<img class="pub-favicon" src="https://www.google.com/s2/favicons?sz=32&amp;domain=${encodeURIComponent(host)}" alt="" width="16" height="16" loading="lazy" referrerpolicy="no-referrer">`)
+  return raw(html`${verb}${verb && from && ' · '}${icon}${from}`)
 }
 
 function title(post: Post, single: boolean): Raw | undefined {
