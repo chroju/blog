@@ -447,7 +447,8 @@ describe('Bluesky', () => {
       await retryNow()
       const { description, thumb } = await cardOf(url)
       assert.deepEqual([description, thumb.mimeType], ['説明', 'image/webp'])
-      assert.deepEqual(sns.fetched, [link, image, image])
+      // Cron が確認するブログの RSS は除く
+      assert.deepEqual(sns.fetched.filter((url) => !/feed\.xml$|\/rss$/.test(url)), [link, image, image])
     })
   })
 

@@ -2,6 +2,7 @@ import { handleAnnounce } from './announce.ts'
 import { handleDeliveries, handleRetry } from './deliveries.ts'
 import { processDeliveries } from './delivery/index.ts'
 import type { Env } from './env.ts'
+import { checkFeeds } from './feeds.ts'
 import { HttpError, errorResponse } from './http.ts'
 import { handleMediaUpload, serveMedia } from './media.ts'
 import { handleMicropubPost, handleMicropubQuery } from './micropub/handler.ts'
@@ -82,6 +83,8 @@ export default {
   },
 
   async scheduled(_controller, env) {
+    // 見つけた記事を同じ回で配信できるよう、先に確認する
+    await checkFeeds(env)
     await processDeliveries(env)
   },
 } satisfies ExportedHandler<Env>

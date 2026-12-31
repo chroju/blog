@@ -96,3 +96,13 @@ CI では Pub の検証を別のジョブにします。Pub の失敗とブロ�
 Worker が使うリソースは Terraform、Worker 自体は Wrangler で管理します。D1 と R2 の変更は適用前に plan で確認でき、`prevent_destroy` で原本の削除も防げます。Worker まで Terraform で管理すると、ビルドと `wrangler.jsonc` の設定が二重になるため、含めません。
 
 state と実行は HCP Terraform に置きます。Cloudflare のトークンを手元や GitHub に置かずに済みます。適用は手動で承認します。Secrets は値が state に残るため、Terraform では扱いません。
+
+## 15. 自分のブログの RSS は Pub が確認する
+
+当初は、GitHub Actions や IFTTT から `/pub/announce` を呼ぶ想定でした。次の理由で、Pub の Cron が自分のブログの RSS を確認する方法にしました。
+
+- 通知専用トークンの発行と登録、外部サービスの設定が要りません。
+- GitHub Actions の定期実行は、公開リポジトリでは[60日間活動がないと自動で止まります](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
+- IFTTT の Webhooks は、無料プランで使えるかを公式の記載から確認できませんでした。
+
+対象は設定に書いた自分のブログだけで、任意の RSS を購読する機能にはしません。通知は最大で15分ほど遅れます。`/pub/announce` は、ほかの手段から通知するために残します。
