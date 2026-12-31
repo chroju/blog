@@ -9,6 +9,8 @@ import { mockNetwork } from './helper.ts'
 
 const network = mockNetwork()
 const PERMALINK = 'https://chroju.dev/pub/3222222222222'
+/** Bluesky での表示 */
+const SHORT_PERMALINK = 'chroju.dev/pub/32222222...'
 const BLUESKY = { graphemes: 300, bytes: 3000, shortenLinks: true }
 const PLEROMA = { graphemes: 5000, bytes: Infinity, shortenLinks: false }
 
@@ -41,7 +43,7 @@ describe('文面', () => {
       const text = plainText(compose(note(unit.repeat(500)), BLUESKY))
       const body = text.slice(0, text.indexOf('…'))
       assert.equal(body.replaceAll(unit, ''), '')
-      assert.ok(text.endsWith(`…\n${PERMALINK}`))
+      assert.ok(text.endsWith(`…\n${SHORT_PERMALINK}`))
       assert.ok(graphemes(text) <= 300 && Buffer.byteLength(text) <= 3000)
       // どちらかの上限の直前まで使う
       assert.ok(graphemes(text) === 300 || Buffer.byteLength(text) + Buffer.byteLength(unit) > 3000)
@@ -49,13 +51,13 @@ describe('文面', () => {
   }
 
   test('切り詰めで URL を途中で切らない', () => {
-    const text = plainText(compose(note(`${'あ'.repeat(250)} https://example.com/long ${'い'.repeat(100)}`), BLUESKY))
-    assert.equal(text, `${'あ'.repeat(250)}…\n${PERMALINK}`)
+    const text = plainText(compose(note(`${'あ'.repeat(260)} https://example.com/long ${'い'.repeat(100)}`), BLUESKY))
+    assert.equal(text, `${'あ'.repeat(260)}…\n${SHORT_PERMALINK}`)
   })
 
   test('対象のある投稿は、コメント、タイトル、URL の順にする', () => {
     const item = post('bookmark', { content: ['感想'], 'bookmark-of': cite({ name: ['題'], url: ['https://example.com/a'] }) })
-    assert.equal(plainText(compose(item, PLEROMA)), '感想\n\n題\nhttps://example.com/a')
+    assert.equal(plainText(compose(item, PLEROMA)), '感想\n\n題 https://example.com/a')
     assert.deepEqual(cardOf(item), { uri: 'https://example.com/a', title: '題', description: '' })
   })
 
@@ -63,22 +65,22 @@ describe('文面', () => {
     const item = post('read', { content: ['長'.repeat(500)], 'read-of': cite({ name: ['題'.repeat(500)], url: ['https://example.com/a'] }) })
     const text = plainText(compose(item, BLUESKY))
     assert.equal(graphemes(text), 300)
-    assert.match(text, new RegExp(`^長+…\n${PERMALINK}\n\n題{99}…\nhttps://example.com/a$`))
+    assert.match(text, new RegExp(`^長+…\n${SHORT_PERMALINK}\n\n題{99}… example.com/a$`))
   })
 
   test('コメントがなければ、長いタイトルだけを切り詰める', () => {
     const item = post('read', { 'read-of': cite({ name: ['題'.repeat(500)], url: ['https://example.com/a'] }) })
     const text = plainText(compose(item, BLUESKY))
-    assert.match(text, /^題+…\nhttps:\/\/example\.com\/a$/)
+    assert.match(text, /^題+… example\.com\/a$/)
     assert.equal(graphemes(text), 300)
   })
 
   test('URL のない書籍はパーマリンクを使い、二重に付けない', () => {
     const item = post('read', { content: ['面白い'], 'read-of': cite({ name: ['本'] }) })
-    assert.equal(plainText(compose(item, BLUESKY)), `面白い\n\n本\n${PERMALINK}`)
+    assert.equal(plainText(compose(item, BLUESKY)), `面白い\n\n本 ${SHORT_PERMALINK}`)
     assert.equal(cardOf(item)!.uri, PERMALINK)
     const long = post('read', { content: ['長'.repeat(500)], 'read-of': cite({ name: ['本'] }) })
-    assert.equal(plainText(compose(long, BLUESKY)).split(PERMALINK).length, 2)
+    assert.equal(plainText(compose(long, BLUESKY)).split(SHORT_PERMALINK).length, 2)
   })
 
   test('対象がなければ、本文の最初の URL をカードにする', () => {
@@ -91,16 +93,22 @@ describe('文面', () => {
     assert.deepEqual(cardOf(bookmark, { title: '別の題', description: null }), { uri: first, title: '題', description: '' })
   })
 
-  test('更新通知はタイトルと URL。概要はカードに入れる', () => {
-    const url = 'https://chroju.dev/blog/a'
-    const item: SyndicationItem = { kind: 'announcement', url, announcement: { id: 'x', url, title: '記事', summary: '概要', createdAt: 0 } }
-    assert.equal(plainText(compose(item, BLUESKY)), `記事\n${url}`)
-    assert.deepEqual(cardOf(item), { uri: url, title: '記事', description: '概要' })
+  test('更新通知は「書きました」、タイトル、URL。概要はカードに入れる', () => {
+    const url = 'https://chroju.dev/blog/ai_coding_2026'
+    const announcement = (title: string): SyndicationItem => ({ kind: 'announcement', url, announcement: { id: 'x', url, title, summary: '概要', createdAt: 0 } })
+    const segments = compose(announcement('記事'), BLUESKY)
+    assert.equal(plainText(segments), '書きました\n\n記事 chroju.dev/blog/ai_codi...')
+    assert.deepEqual(linked(plainText(segments), linkFacets(segments)), [['chroju.dev/blog/ai_codi...', url]])
+    assert.equal(plainText(compose(announcement('記事'), PLEROMA)), `書きました\n\n記事 ${url}`)
+    assert.deepEqual(cardOf(announcement('記事')), { uri: url, title: '記事', description: '概要' })
+    const long = plainText(compose(announcement('題'.repeat(500)), BLUESKY))
+    assert.match(long, /^書きました\n\n題+… chroju\.dev\/blog\/ai_codi\.\.\.$/)
+    assert.equal(graphemes(long), 300)
   })
 
   test('載せられない画像があればパーマリンクを付ける', () => {
-    assert.equal(plainText(compose(post('photo', { content: ['散歩'] }), BLUESKY, true)), `散歩\n${PERMALINK}`)
-    assert.equal(plainText(compose(post('photo', {}), BLUESKY, true)), PERMALINK)
+    assert.equal(plainText(compose(post('photo', { content: ['散歩'] }), BLUESKY, true)), `散歩\n${SHORT_PERMALINK}`)
+    assert.equal(plainText(compose(post('photo', {}), BLUESKY, true)), SHORT_PERMALINK)
     assert.equal(plainText(compose(post('photo', {}), BLUESKY)), '')
     assert.equal(cardOf(post('photo', {})), undefined)
   })
@@ -110,7 +118,7 @@ test('対象の URL が長くて収まらなければパーマリンクを使い
   const link = `https://example.com/${'a'.repeat(300)}`
   const limits = (max: number) => ({ graphemes: max, bytes: Infinity, shortenLinks: false })
   const item = post('bookmark', { content: ['感想'], 'bookmark-of': cite({ name: ['題'], url: [link] }) })
-  assert.equal(plainText(compose(item, limits(200))), `感想\n\n題\n${PERMALINK}`)
+  assert.equal(plainText(compose(item, limits(200))), `感想\n\n題 ${PERMALINK}`)
   for (const content of [undefined, '感'.repeat(400)]) {
     for (const omitted of [false, true]) {
       const long = post('bookmark', { ...(content && { content: [content] as [string] }), 'bookmark-of': cite({ name: ['題'.repeat(400)], url: [link] }) })
@@ -129,8 +137,8 @@ describe('リンク', () => {
     const facets = linkFacets(segments)
     assert.equal(facets[0]!.index.byteStart, 14)
     assert.deepEqual(linked(plainText(segments), facets), [
-      ['https://example.com/a?b=1', 'https://example.com/a?b=1'],
-      ['https://example.org/x_(y)', 'https://example.org/x_(y)'],
+      ['example.com/a?b=1', 'https://example.com/a?b=1'],
+      ['example.org/x_(y)', 'https://example.org/x_(y)'],
     ])
   })
 
@@ -164,7 +172,7 @@ describe('リンク', () => {
     const url = `https://example.com/${'a'.repeat(400)}`
     const segments = compose(note(`見た ${url}`), BLUESKY)
     const text = plainText(segments)
-    assert.ok(graphemes(text) < 60)
+    assert.equal(text, `見た example.com/${'a'.repeat(12)}...`)
     assert.deepEqual(linked(text, linkFacets(segments)).map(([, uri]) => uri), [url])
     assert.equal(plainText(compose(note(url), PLEROMA)), url)
   })
