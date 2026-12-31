@@ -80,13 +80,25 @@ export function labelOf(post: Post): string {
   return titleOf(post) || (content && excerpt(content, 40)) || `${TYPE_LABELS[post.type]} ${japanTime(post).date}`
 }
 
-/** 「読んだ · 著者」のような、動詞と出典 */
-export function sourceOf(post: Post): string {
+/** 対象のページのホスト名 */
+export function targetHost(post: Post): string | undefined {
+  const url = safeUrl(citeOf(post)?.properties.url?.[0])
+  return url && new URL(url).hostname
+}
+
+/** 動詞と、出典（著者かホスト名） */
+export function sourceParts(post: Post): { verb: string | undefined; from: string | undefined } {
   const status = post.type === 'read' ? post.properties['read-status']?.[0] : undefined
-  const cite = citeOf(post)?.properties
-  const url = safeUrl(cite?.url?.[0])
-  const source = cite?.author?.[0] || (url && new URL(url).hostname.replace(/^www\./, ''))
-  return [status ? READ_VERBS[status] : VERBS[post.type], source].filter(Boolean).join(' · ')
+  return {
+    verb: status ? READ_VERBS[status] : VERBS[post.type],
+    from: citeOf(post)?.properties.author?.[0] || targetHost(post)?.replace(/^www\./, ''),
+  }
+}
+
+/** 「読んだ · 著者」のような1行 */
+export function sourceOf(post: Post): string {
+  const { verb, from } = sourceParts(post)
+  return [verb, from].filter(Boolean).join(' · ')
 }
 
 /** プレーンテキストを段落に分け、URL をリンクにする */

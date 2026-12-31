@@ -3,10 +3,9 @@
  * ブログのビルド出力を変えないよう、ページに直接埋め込む。
  */
 export const STYLE = `
-.pub-nav{display:flex;flex-wrap:wrap;gap:.2rem 1.1rem;margin:0 0 2rem;font-size:.8rem}
-.pub-nav a{color:var(--text-muted)}
-.pub-nav a[aria-current]{color:var(--text);font-weight:700}
-.pub-nav .pub-rss{margin-left:auto}
+.h-feed{position:relative}
+.pub-rss{position:absolute;top:0;right:0;margin:0;font-size:.8rem}
+.pub-rss a{color:var(--text-muted)}
 main .pub-day h2{border:0;padding:0;font-size:.95rem;font-weight:700;margin:2.6rem 0 .4rem;color:var(--text-muted)}
 main .pub-day:first-of-type h2{margin-top:0}
 .pub-list{list-style:none;padding:0;margin:0}
@@ -26,6 +25,7 @@ main .pub-day:first-of-type h2{margin-top:0}
 .pub-side{display:flex;flex-shrink:0;align-items:center;gap:.7rem;margin-left:auto}
 .pub-meta a{color:var(--text-muted)}
 .pub-meta a:hover{color:var(--accent)}
+.pub-favicon{display:inline-block;width:1rem;height:1rem;margin-right:.35rem;vertical-align:-.15em;border-radius:2px}
 .pub-icon{display:inline-flex;padding:.3rem;margin:-.3rem}
 .pub-icon svg{width:.85rem;height:.85rem;fill:currentColor}
 .pub-more{display:flex;flex-wrap:wrap;gap:.2rem 1.5rem;margin:2.5rem 0 0;font-size:.9rem}

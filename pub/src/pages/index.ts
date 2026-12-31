@@ -2,13 +2,13 @@ import { html, layout, raw } from '../../../src/templates/html.ts'
 import { getPost, listPosts } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
-import { POST_TYPES, type Post, type PostType, citeOf, isPostType, postUrl } from '../types.ts'
+import { type Post, type PostType, citeOf, isPostType, postUrl } from '../types.ts'
 import { MAX_LIST_CONTENT, type Related, authorCard, entryBody, loadRelated, ownMediaId } from './entry.ts'
 import { MAX_FEED_CONTENT, renderFeed } from './feed.ts'
 import { DESCRIPTION, SITE_TITLE, feedPath, listPath, listTitle, pageTitle } from './meta.ts'
 import { feedResponse, htmlResponse } from './response.ts'
 import { STYLE } from './style.ts'
-import { TYPE_LABELS, excerpt, japanTime, labelOf, photosOf, safeUrl, sourceOf, titleOf } from './text.ts'
+import { excerpt, japanTime, labelOf, photosOf, safeUrl, sourceOf, titleOf } from './text.ts'
 
 const PAGE_SIZE = 50
 /** 表示の上限を超えたことと、切る位置の前後が分かるよう、上限より多めに読み込む文字数 */
@@ -44,7 +44,7 @@ async function listPage(request: Request, env: Env, type: PostType | undefined, 
   const body = html`<div class="h-feed">
 <h1 class="visually-hidden p-name">${listTitle(type)}</h1>
 ${authorCard()}
-${navigation(type)}
+<p class="pub-rss"><a href="${feedPath(type)}">RSS</a></p>
 ${posts.length ? days(posts, env, related) : raw(html`<p>${before ? 'これより前の投稿はありません。' : 'まだ投稿がありません。'}</p>`)}
 </div>
 ${(before || more) && raw(html`<p class="pub-more">${before && raw(html`<a href="${listPath(type)}">← 最新の投稿</a>`)}${more && raw(html`<a href="${listPath(type, more)}" rel="next">過去の投稿 →</a>`)}</p>`)}`
@@ -58,12 +58,6 @@ ${(before || more) && raw(html`<p class="pub-more">${before && raw(html`<a href=
 ${type && raw(alternate(env, type))}`,
   }, body)
   return htmlResponse(request, page, 200, { Link: `<${micropub}>; rel="micropub"` })
-}
-
-function navigation(current: PostType | undefined) {
-  const item = (type: PostType | undefined, label: string) =>
-    raw(html`<a href="${listPath(type)}"${type === current && raw(' aria-current="page"')}>${label}</a>`)
-  return raw(html`<nav class="pub-nav" aria-label="投稿の種別">${item(undefined, 'すべて')}${POST_TYPES.map((type) => item(type, TYPE_LABELS[type]))}<a class="pub-rss" href="${feedPath(current)}">RSS</a></nav>`)
 }
 
 function days(posts: Post[], env: Env, related: Related) {
