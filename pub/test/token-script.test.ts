@@ -4,7 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { type TestContext, test } from 'node:test'
-import { type Entry, UsageError, run } from '../scripts/token.ts'
+import { type Entry, run } from '../scripts/token.ts'
+import { UsageError } from '../scripts/wrangler.ts'
 
 function setup(t: TestContext, { registered = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pub-token-'))

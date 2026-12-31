@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Scope } from '../src/auth.ts'
+import { UsageError, main, wrangler, wranglerError } from './wrangler.ts'
 
 // Pub のトークンを発行し、Secret PUB_TOKENS に登録する。使い方は docs/pub/usage.md を参照。
 // Secret は読み出せないため、登録済みの一覧（名前、ハッシュ、scope）を手元のファイルに置く。
@@ -24,8 +24,6 @@ export interface Deps {
   /** PUB_TOKENS を登録する。失敗したら例外を投げる */
   register(value: string): void
 }
-
-export class UsageError extends Error {}
 
 const SCOPES = Object.keys({
   create: true,
@@ -114,23 +112,8 @@ function save(entries: Entry[], { file, register }: Deps): void {
   fs.renameSync(temporary, file)
 }
 
-function wrangler(args: string[], input?: string) {
-  return spawnSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args, '-c', 'pub/wrangler.jsonc'], {
-    cwd: path.join(import.meta.dirname, '../..'),
-    encoding: 'utf8',
-    input,
-  })
-}
-
-function wranglerError(result: ReturnType<typeof wrangler>): UsageError {
-  return new UsageError(`${result.stdout}${result.stderr}
-wrangler の実行に失敗しました。原因は上の表示にあります。
-- ログインしていなければ、npx wrangler login を実行してからやり直してください。
-- 複数のアカウントが表示されたら、環境変数 CLOUDFLARE_ACCOUNT_ID にブログのアカウント ID を設定してください。`)
-}
-
 if (process.argv[1] === import.meta.filename) {
-  try {
+  await main(() =>
     run(process.argv.slice(2), {
       file: path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'chroju-dev-pub', 'tokens.json'),
       log: console.log,
@@ -146,10 +129,6 @@ if (process.argv[1] === import.meta.filename) {
         const result = wrangler(['secret', 'put', 'PUB_TOKENS'], value)
         if (result.status !== 0) throw wranglerError(result)
       },
-    })
-  } catch (error) {
-    if (!(error instanceof UsageError)) throw error
-    console.error(error.message)
-    process.exitCode = 1
-  }
+    }),
+  )
 }
