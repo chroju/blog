@@ -2,7 +2,7 @@
 
 Pub は、ブログとは別の Worker `chroju-dev-pub` です。設定は `pub/wrangler.jsonc` にあります。コマンドはリポジトリの最上位で実行します。
 
-Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります。手順1と2は 2026-12-30 に完了しました。Worker のデプロイはまだ行っていません。
+Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります。初期設定の手順1から7は 2026-12-31 までに完了し、Pub は公開済みです。
 
 ## 所有者が行う作業
 
@@ -174,49 +174,22 @@ npx wrangler secret put BLUESKY_APP_PASSWORD -c pub/wrangler.jsonc
 
 ### Pleroma
 
-必要な scope は次の5つです（[Pleroma のソースコード](https://github.com/pleroma-social/pleroma/tree/develop/lib/pleroma/web/mastodon_api/controllers)）。
+```sh
+npm run pub:pleroma https://pleroma.example
+```
+
+表示された URL をブラウザで開いて許可し、受け取ったコードを入力します。トークンの取得と確認を行い、`PLEROMA_BASE_URL` と `PLEROMA_ACCESS_TOKEN` を登録します。トークンは表示しません。
+
+要求する scope は次の5つです（[Pleroma のソースコード](https://github.com/pleroma-social/pleroma/tree/develop/lib/pleroma/web/mastodon_api/controllers)）。
 
 | scope | 用途 |
 |---|---|
 | `write:statuses` | 投稿 |
 | `write:media` | 画像のアップロード |
 | `read:media` | 画像の処理が終わったかの確認 |
-| `read:accounts`、`read:statuses` | 結果が不明な配信が、投稿済みかの確認 |
+| `read:accounts`、`read:statuses` | アカウントの確認と、結果が不明な配信が投稿済みかの確認 |
 
-[OAuth のアプリを登録し](https://github.com/pleroma-social/pleroma/blob/develop/docs/configuration/cheatsheet.md#oauth2-pleroma-as-oauth-20-provider-settings)、認可コードをトークンに交換します。
-
-```sh
-BASE=https://pleroma.example
-SCOPES='read:accounts read:statuses read:media write:statuses write:media'
-curl -sS "$BASE/api/v1/apps" \
-  --data-urlencode 'client_name=chroju-dev-pub' \
-  --data-urlencode 'redirect_uris=urn:ietf:wg:oauth:2.0:oob' \
-  --data-urlencode "scopes=$SCOPES"
-```
-
-応答の `client_id` を次の URL に入れてブラウザで開き、許可してコードを受け取ります。
-
-```text
-https://pleroma.example/oauth/authorize?response_type=code&client_id=<client_id>&redirect_uri=urn:ietf:wg:oauth:2.0:oob&scope=read:accounts%20read:statuses%20read:media%20write:statuses%20write:media
-```
-
-```sh
-curl -sS "$BASE/oauth/token" \
-  --data-urlencode 'grant_type=authorization_code' \
-  --data-urlencode 'client_id=<client_id>' \
-  --data-urlencode 'client_secret=<client_secret>' \
-  --data-urlencode 'redirect_uri=urn:ietf:wg:oauth:2.0:oob' \
-  --data-urlencode 'code=<コード>'
-```
-
-応答の `access_token` を登録します。
-
-```sh
-npx wrangler secret put PLEROMA_BASE_URL -c pub/wrangler.jsonc
-npx wrangler secret put PLEROMA_ACCESS_TOKEN -c pub/wrangler.jsonc
-```
-
-Pub は Pleroma のトークンを更新しません。[有効期間の既定値は100年](https://github.com/pleroma-social/pleroma/blob/develop/config/config.exs)ですが、応答の `expires_in`（秒）が短いインスタンスでは、期限の前に発行し直してください。この手順はソースコードで確認したもので、実際のインスタンスでは未確認です。
+Pub は Pleroma のトークンを更新しません。[有効期間の既定値は100年](https://github.com/pleroma-social/pleroma/blob/develop/config/config.exs)です。期限が1年より短いときは、コマンドの最後に知らせるので、その前に実行し直してください。この手順はソースコードで確認したもので、実際のインスタンスでは未確認です。
 
 ## 通常のデプロイ
 
@@ -351,7 +324,7 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 |---|---|
 | Pub のトークン | 1. `npm run pub:token add` で別の名前のトークンを発行する。2. クライアントを切り替えた後、`npm run pub:token remove` で古いトークンを無効にする |
 | Bluesky | 新しい app password を発行し、`BLUESKY_APP_PASSWORD` を登録し直してから、古いものを削除する |
-| Pleroma | 新しいトークンを発行し、`PLEROMA_ACCESS_TOKEN` を登録し直してから、古いものを取り消す |
+| Pleroma | `npm run pub:pleroma` で新しいトークンを登録してから、古いものを取り消す |
 | Cloudflare の API トークン（GitHub Actions 用） | 新しいトークンを GitHub の Secret に登録してから、古いものを削除する |
 | Cloudflare の API トークン（Terraform 用） | 新しいトークンを HCP Terraform の workspace の環境変数 `CLOUDFLARE_API_TOKEN` に登録してから、古いものを削除する |
 
