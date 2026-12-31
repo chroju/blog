@@ -320,11 +320,19 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 
 ## 更新通知を一覧から消す
 
-更新通知を削除する API はありません。記事を取り下げたときなどは、D1 から直接消します。SNS の投稿は残るので、必要なら SNS 側で削除します。
+更新通知を削除する API はありません。記事を取り下げたときなどは、D1 から直接消します。先に、一覧に出ている記事のリンクで `id` を調べます。URL は完全に一致させます。
 
 ```sh
-npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM announcements WHERE url = '<記事の URL>'"
+npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "SELECT id, title FROM announcements WHERE url = '<記事の URL>'"
 ```
+
+未完了の配信を取り消してから、更新通知を消します。取り消さないと、再試行で SNS に投稿されることがあります。
+
+```sh
+npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "UPDATE deliveries SET status = 'canceled', next_attempt_at = NULL, lease_until = NULL WHERE source_type = 'announcement' AND source_id = '<id>' AND status IN ('pending', 'delivering'); DELETE FROM announcements WHERE id = '<id>'"
+```
+
+投稿済みの SNS の投稿は残るので、必要なら SNS 側で削除します。`/pub/announce` で登録した直後に消すと、次の RSS の確認で再び登録されることがあります。登録から30分ほど待ってから消してください。
 
 ## トークンの交換
 
