@@ -1,3 +1,4 @@
+import type { Page } from '../page.ts'
 import { citeOf } from '../types.ts'
 import type { SyndicationItem } from './types.ts'
 
@@ -108,20 +109,17 @@ function parts(item: SyndicationItem): { body: string; title?: string | undefine
   return { body: content ?? '', title: cite.properties.name?.[0], link: cite.properties.url?.[0] ?? item.url }
 }
 
-/** リンクカード。対象のある投稿と更新通知に付ける */
-export function cardOf(item: SyndicationItem): Card | undefined {
-  const { title, link } = parts(item)
-  if (link === undefined) return undefined
-  const summary = item.kind === 'announcement' ? (item.announcement.summary ?? '') : ''
+/** リンクカード。対象か更新通知の URL、なければ本文の最初の URL に付ける。page はリンク先の内容で、足りない項目を補う */
+export function cardOf(item: SyndicationItem, page?: Pick<Page, 'title' | 'description'> | null): Card | undefined {
+  const { body, title, link } = parts(item)
+  const uri = link ?? linkify(body).find((segment) => segment.link)?.link
+  if (uri === undefined) return undefined
+  const summary = item.kind === 'announcement' ? item.announcement.summary : undefined
   return {
-    uri: link,
-    title: title || displayUrl(link),
-    description: cutDescription(summary),
+    uri,
+    title: title || page?.title || displayUrl(uri),
+    description: cut(summary || page?.description || '', { graphemes: MAX_DESCRIPTION, bytes: Infinity }),
   }
-}
-
-export function cutDescription(text: string): string {
-  return cut(text, { graphemes: MAX_DESCRIPTION, bytes: Infinity })
 }
 
 /** 空行で区切ってつなぐ */

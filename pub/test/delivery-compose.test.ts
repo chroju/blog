@@ -81,6 +81,16 @@ describe('文面', () => {
     assert.equal(plainText(compose(long, BLUESKY)).split(PERMALINK).length, 2)
   })
 
+  test('対象がなければ、本文の最初の URL をカードにする', () => {
+    const [first, second] = ['https://example.com/a?b=1', 'https://example.com/2']
+    const item = note(`これ見て（${first}）。${second}`)
+    assert.deepEqual(cardOf(item), { uri: first, title: 'example.com/a?b=1', description: '' })
+    assert.deepEqual(cardOf(item, { title: '題', description: '説'.repeat(400) }), { uri: first, title: '題', description: `${'説'.repeat(299)}…` })
+    assert.equal(cardOf(note('URL なし https:///x')), undefined)
+    const bookmark = post('bookmark', { content: [`参考 ${second}`], 'bookmark-of': cite({ name: ['題'], url: [first] }) })
+    assert.deepEqual(cardOf(bookmark, { title: '別の題', description: null }), { uri: first, title: '題', description: '' })
+  })
+
   test('更新通知はタイトルと URL。概要はカードに入れる', () => {
     const url = 'https://chroju.dev/blog/a'
     const item: SyndicationItem = { kind: 'announcement', url, announcement: { id: 'x', url, title: '記事', summary: '概要', createdAt: 0 } }

@@ -1,6 +1,6 @@
 import { detectImageType } from '../images.ts'
 import { fetchExternal, fetchPage } from '../page.ts'
-import { type Card, cardOf, cutDescription } from './compose.ts'
+import { type Card, cardOf } from './compose.ts'
 import { withDeadline } from './http.ts'
 import type { SyndicationItem } from './types.ts'
 
@@ -17,7 +17,7 @@ export interface PreparedCard {
 }
 
 /**
- * リンクカードを作り、リンク先の説明文と画像で補う。補えなくても配信は続ける。
+ * リンクカードを作り、リンク先のタイトル、説明文、画像で補う。補えなくても配信は続ける。
  * ページの解析が CPU の上限で打ち切られても次は送れるよう、fetches は最初の試行だけ true にする。
  */
 export async function prepareCard(item: SyndicationItem, signal: AbortSignal, fetches: boolean): Promise<PreparedCard | undefined> {
@@ -28,11 +28,7 @@ export async function prepareCard(item: SyndicationItem, signal: AbortSignal, fe
   if (item.kind === 'post' && external.uri === item.url) return { external }
   try {
     const page = await fetchPage(external.uri, signal)
-    if (!page) return { external }
-    return {
-      external: { ...external, description: external.description || cutDescription(page.description ?? '') },
-      ...(page.image && { image: page.image }),
-    }
+    return { external: cardOf(item, page)!, ...(page?.image && { image: page.image }) }
   } catch (error) {
     skipped('page', error)
     return { external }

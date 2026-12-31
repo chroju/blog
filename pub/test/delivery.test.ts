@@ -385,6 +385,21 @@ describe('Bluesky', () => {
       assert.deepEqual(sns.fetched, [link, image])
     })
 
+    test('本文に URL を書いただけの投稿では、タイトルもリンク先から補う', async () => {
+      sns.pages.set(link, html(`<title>記事の題</title><meta name="description" content="説明"><meta property="og:image" content="${image}">`)).set(image, png(8))
+      const url = await publish({ content: [`これ見て ${link}`] }, ['bluesky'])
+      const { thumb, ...card } = await cardOf(url)
+      assert.deepEqual([card, thumb.mimeType], [{ uri: link, title: '記事の題', description: '説明' }, 'image/webp'])
+      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).text, `これ見て ${link}`)
+    })
+
+    test('写真があれば、本文に URL があっても写真を付ける', async () => {
+      sns.pages.set(link, ogp())
+      const url = await publish({ content: [`散歩 ${link}`], photo: [await upload(8)] }, ['bluesky'])
+      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).embed.$type, 'app.bsky.embed.images')
+      assert.deepEqual(sns.fetched, [])
+    })
+
     test('更新通知では、指定された概要を優先する', async () => {
       const url = 'https://chroju.dev/blog/ogp'
       sns.pages.set(url, ogp()).set(image, png(8))
