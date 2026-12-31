@@ -90,7 +90,7 @@ async function uploadImages(client: BlueskyClient, images: Image[], { env, signa
   // メモリに載せる画像を1枚ずつにするため、並列にしない
   for (const { id, alt, width, height } of images) {
     const bytes = await shrinkImage(env.IMAGES, await loadImage(env, id, signal), MAX_IMAGE_BYTES, signal)
-    uploaded.push({ image: await uploadBlob(client, bytes), alt, aspectRatio: { width, height } })
+    uploaded.push({ image: await uploadBlob(client, bytes, signal), alt, aspectRatio: { width, height } })
   }
   return uploaded
 }
@@ -101,7 +101,7 @@ async function uploadThumbnail(client: BlueskyClient, { image }: PreparedCard, {
   const limit = AbortSignal.any([signal, AbortSignal.timeout(THUMBNAIL_TIMEOUT_MS)])
   const work = async () => {
     const bytes = await loadThumbnail(env.IMAGES, image, limit)
-    return bytes ? { thumb: await uploadBlob(client, bytes) } : {}
+    return bytes ? { thumb: await uploadBlob(client, bytes, limit) } : {}
   }
   try {
     return await withDeadline('サムネイル', limit, work())
@@ -111,8 +111,9 @@ async function uploadThumbnail(client: BlueskyClient, { image }: PreparedCard, {
   }
 }
 
-async function uploadBlob(client: BlueskyClient, bytes: Uint8Array<ArrayBuffer>): Promise<Record<string, unknown>> {
-  const reply = await client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: bytes })
+async function uploadBlob(client: BlueskyClient, bytes: Uint8Array<ArrayBuffer>, signal: AbortSignal): Promise<Record<string, unknown>> {
+  const init = { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: bytes }
+  const reply = await client.call('com.atproto.repo.uploadBlob', init, { signal })
   if (!isOk(reply)) throw failure('Bluesky uploadBlob', reply)
   return blobOf(reply)
 }

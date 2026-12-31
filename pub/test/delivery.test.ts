@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { deflateSync, crc32 } from 'node:zlib'
 import { randomBytes } from 'node:crypto'
+import { BlueskyClient } from '../src/delivery/bluesky-session.ts'
 import { bluesky as adapter } from '../src/delivery/bluesky.ts'
 import { processDeliveries } from '../src/delivery/index.ts'
 import { claimDelivery, recordCanceled, recordFailure, savePayload, sweepDue } from '../src/delivery/store.ts'
@@ -477,6 +478,16 @@ describe('Bluesky', () => {
       }
       assert.ok(performance.now() - started < 5_000)
       assert.deepEqual(sns.records.get('3222222222222').embed, { $type: 'app.bsky.embed.external', external })
+    })
+
+    test('同時に期限切れになっても、セッションの更新は1回にする', async () => {
+      const client = new BlueskyClient(context(1).env, AbortSignal.timeout(20_000))
+      await client.did()
+      sns.expireAccess()
+      const upload = () => client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: 'x' })
+      const replies = await Promise.all([upload(), upload(), upload()])
+      assert.deepEqual(replies.map(({ status }) => status), [200, 200, 200])
+      assert.deepEqual([sns.count('refreshSession'), sns.count('createSession')], [1, 1])
     })
 
     test('以前の形で保存した送信内容も、そのまま送る', async () => {
