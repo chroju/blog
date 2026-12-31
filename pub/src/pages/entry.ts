@@ -3,8 +3,8 @@ import { site } from '../../../src/config.ts'
 import { type MediaRecord, getMedia, listDeliveriesBySource } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
-import { type Delivery, type Post, citeOf, mediaUrl } from '../types.ts'
-import { japanTime, paragraphs, photosOf, safeUrl, sourceParts, targetHost, titleOf, truncate } from './text.ts'
+import { type Delivery, type Post, type PostType, citeOf, mediaUrl } from '../types.ts'
+import { TYPE_LABELS, japanTime, paragraphs, photosOf, safeUrl, sourceParts, targetHost, titleOf, truncate } from './text.ts'
 
 /** 一覧に表示する本文の上限 */
 export const MAX_LIST_CONTENT = 1_000
@@ -19,6 +19,21 @@ const ICONS: Record<string, { name: string; svg: Raw }> = {
     name: 'Pleroma',
     svg: icon('M6.36 0A1.868 1.868 0 004.49 1.868V24h5.964V0zm7.113 0v12h4.168a1.868 1.868 0 001.868-1.868V0zm0 18.036V24h4.168a1.868 1.868 0 001.868-1.868v-4.096Z'),
   },
+}
+
+/** 種別とコメントのアイコン。24px 四方の線画 */
+const MARKS: Record<PostType | 'comment', string> = {
+  note: 'M4 20l1-4L16.5 4.5l3 3L8 19z',
+  bookmark: 'M6 3h12v18l-6-4.5L6 21z',
+  read: 'M12 6c-2-1.6-5-2-9-2v14c4 0 7 .4 9 2 2-1.6 5-2 9-2V4c-4 0-7 .4-9 2zM12 6v14',
+  watch: 'M3 5h18v14H3zM10 9l5 3-5 3z',
+  listen: 'M4 14v-2a8 8 0 0116 0v2M4 14h3v6H4zM17 14h3v6h-3z',
+  photo: 'M3 5h18v14H3zM21 16l-5-5-8 8M7.5 9.5h.01',
+  comment: 'M4 5h16v11h-9l-5 4v-4H4z',
+}
+
+function mark(name: PostType | 'comment', label: string): Raw {
+  return raw(html`<svg class="pub-mark" viewBox="0 0 24 24" role="img" aria-label="${label}"><path d="${MARKS[name]}"/></svg>`)
 }
 
 function icon(path: string): Raw {
@@ -61,10 +76,11 @@ export function entryBody(post: Post, env: Env, related: Related, single = false
   const ownName = citeOf(post) && post.properties.name?.[0]
   // 題のない投稿では、本文が題を兼ねる
   const contentClass = titleOf(post) ? 'e-content' : 'p-name e-content'
-  return raw(html`${title(post, single)}
+  const body = content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)
+  return raw(html`${mark(post.type, TYPE_LABELS[post.type])}${title(post, single)}
 ${photos(post, env, related, single)}
 ${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
-${content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)}
+${body && citeOf(post) ? raw(html`<div class="pub-comment">${mark('comment', 'コメント')}${body}</div>`) : body}
 ${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを読む</a></p>`)}
 <p class="pub-meta"><span>${source(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
 }

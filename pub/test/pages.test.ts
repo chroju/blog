@@ -96,6 +96,22 @@ test('日本時間の日付でまとめ、新しい順に並べる', async () =>
   ])
 })
 
+test('種別のアイコンに名前を付け、対象のある投稿の本文だけをコメントとして示す', async () => {
+  const labels = { note: 'メモ', bookmark: 'ブックマーク', read: '読む', watch: '見る', listen: '聴く', photo: '写真' }
+  for (const type of POST_TYPES) {
+    const cited = type !== 'note' && type !== 'photo'
+    await insert(type, { content: [`本文-${type}`], ...(cited && { [`${type}-of`]: [{ type: ['h-cite'], properties: { name: ['題'] } }] }) })
+  }
+  const list = entries((await get('/pub')).body)
+  assert.equal(list.length, POST_TYPES.length)
+  for (const entry of list) {
+    const type = /本文-(\w+)/.exec(entry)![1] as PostType
+    assert.match(entry, new RegExp(`^[^>]*><svg class="pub-mark" [^>]*role="img" aria-label="${labels[type]}">`))
+    const comment = /<div class="pub-comment"><svg class="pub-mark" [^>]*aria-label="コメント"><path [^>]*><\/svg><div class="pub-text e-content"><p>本文-/
+    assert.equal(comment.test(entry), type !== 'note' && type !== 'photo', type)
+  }
+})
+
 test('ファビコンは、対象に URL がある投稿だけに、出典の直前へ付ける', async () => {
   const cite = (properties: object) => [{ type: ['h-cite'], properties }]
   const withUrl = await pub.created({ 'read-of': cite({ name: ['書名'], author: ['著者名'], url: ['https://books.example.com:8443/1'] }), 'read-status': ['finished'] })
