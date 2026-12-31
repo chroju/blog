@@ -21,19 +21,28 @@ const ICONS: Record<string, { name: string; svg: Raw }> = {
   },
 }
 
-/** 種別とコメントのアイコン。24px 四方の線画 */
-const MARKS: Record<PostType | 'comment', string> = {
+/** 種別と自分のブログ記事のアイコン。24px 四方の線画 */
+const MARKS: Record<PostType | 'blog', string> = {
   note: 'M4 20l1-4L16.5 4.5l3 3L8 19z',
   bookmark: 'M6 3h12v18l-6-4.5L6 21z',
   read: 'M12 6c-2-1.6-5-2-9-2v14c4 0 7 .4 9 2 2-1.6 5-2 9-2V4c-4 0-7 .4-9 2zM12 6v14',
   watch: 'M3 5h18v14H3zM10 9l5 3-5 3z',
   listen: 'M4 14v-2a8 8 0 0116 0v2M4 14h3v6H4zM17 14h3v6h-3z',
   photo: 'M3 5h18v14H3zM21 16l-5-5-8 8M7.5 9.5h.01',
-  comment: 'M4 5h16v11h-9l-5 4v-4H4z',
+  blog: 'M5 3h10l4 4v14H5zM15 3v4h4M9 12h6M9 16h6',
 }
 
-function mark(name: PostType | 'comment', label: string): Raw {
+function mark(post: Post, env: Env): Raw {
+  const [name, label] = isOwnArticle(post, env) ? (['blog', 'ブログ記事'] as const) : ([post.type, TYPE_LABELS[post.type]] as const)
   return raw(html`<svg class="pub-mark" viewBox="0 0 24 24" role="img" aria-label="${label}"><path d="${MARKS[name]}"/></svg>`)
+}
+
+/** 自分のブログの記事を知らせる投稿か。Pub のページ自体は含めない */
+function isOwnArticle(post: Post, env: Env): boolean {
+  const target = post.type === 'bookmark' && safeUrl(citeOf(post)?.properties.url?.[0])
+  if (!target) return false
+  const { host, pathname } = new URL(target)
+  return (env.ANNOUNCE_HOSTS as readonly string[]).includes(host) && !(host === new URL(env.BASE_URL).host && /^\/pub(?:\/|$)/.test(pathname))
 }
 
 function icon(path: string): Raw {
@@ -76,11 +85,13 @@ export function entryBody(post: Post, env: Env, related: Related, single = false
   const ownName = citeOf(post) && post.properties.name?.[0]
   // 題のない投稿では、本文が題を兼ねる
   const contentClass = titleOf(post) ? 'e-content' : 'p-name e-content'
-  const body = content && raw(html`<div class="pub-text ${contentClass}">${paragraphs(content)}</div>`)
-  return raw(html`${mark(post.type, TYPE_LABELS[post.type])}${title(post, single)}
+  // 対象のある投稿の本文は、対象へのコメントとして見せる
+  const isComment = Boolean(citeOf(post))
+  const body = content && raw(html`<div class="pub-text ${isComment && 'pub-comment '}${contentClass}"${isComment && raw(' role="group" aria-label="コメント"')}>${paragraphs(content)}</div>`)
+  return raw(html`${mark(post, env)}${title(post, single)}
 ${photos(post, env, related, single)}
 ${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
-${body && citeOf(post) ? raw(html`<div class="pub-comment">${mark('comment', 'コメント')}${body}</div>`) : body}
+${body}
 ${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを読む</a></p>`)}
 <p class="pub-meta"><span>${source(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
 }

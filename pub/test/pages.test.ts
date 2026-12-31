@@ -107,9 +107,21 @@ test('種別のアイコンに名前を付け、対象のある投稿の本文�
   for (const entry of list) {
     const type = /本文-(\w+)/.exec(entry)![1] as PostType
     assert.match(entry, new RegExp(`^[^>]*><svg class="pub-mark" [^>]*role="img" aria-label="${labels[type]}">`))
-    const comment = /<div class="pub-comment"><svg class="pub-mark" [^>]*aria-label="コメント"><path [^>]*><\/svg><div class="pub-text e-content"><p>本文-/
+    const comment = /<div class="pub-text pub-comment e-content" role="group" aria-label="コメント"><p>本文-/
     assert.equal(comment.test(entry), type !== 'note' && type !== 'photo', type)
   }
+})
+
+test('自分のブログの記事のブックマークには、専用のアイコンを付ける', async () => {
+  const icon = async (url: string, type = 'bookmark') => {
+    const location = await pub.created({ [`${type}-of`]: [{ type: ['h-cite'], properties: { name: ['題'], url: [url] } }] })
+    return /class="pub-mark"[^>]*aria-label="([^"]+)"/.exec(await page(location))?.[1]
+  }
+  assert.equal(await icon('https://chroju.dev/blog/entry'), 'ブログ記事')
+  assert.equal(await icon('https://chroju.hatenablog.jp/entry/1'), 'ブログ記事')
+  assert.equal(await icon('https://chroju.dev/pub/3222222222222'), 'ブックマーク')
+  assert.equal(await icon('https://chroju.dev.example.com/blog/entry'), 'ブックマーク')
+  assert.equal(await icon('https://chroju.dev/blog/entry2', 'read'), '読む')
 })
 
 test('ファビコンは、対象に URL がある投稿だけに、出典の直前へ付ける', async () => {

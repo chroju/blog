@@ -16,12 +16,9 @@ main .pub-day:first-of-type h2{margin-top:0}
 .pub-title{font-size:1rem;font-weight:700;margin:0}
 .pub-title a{display:inline-block;color:var(--text)}
 .pub-title+.pub-text{margin-top:.1rem}
-.pub-mark{flex-shrink:0;width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--text-muted)}
-.pub-entry>.pub-mark{position:absolute;left:0;margin-top:.35rem}
+.pub-mark{width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--text-muted);position:absolute;left:0;margin-top:.35rem}
 .pub-single>.pub-mark:has(+.pub-title){margin-top:.5rem}
-.pub-comment{display:flex;gap:.45rem;margin-top:.3rem;color:var(--text-muted)}
-.pub-comment .pub-mark{width:.9rem;height:.9rem;margin-top:.25rem}
-.pub-comment .pub-text{min-width:0;font-size:.875rem;line-height:1.6}
+.pub-entry .pub-comment{margin:.35rem 0 .1rem;padding-left:.75rem;border-left:2px solid var(--border);color:var(--text-muted);font-size:.875rem;line-height:1.6}
 .pub-text p+p{margin-top:.7rem}
 .pub-text a{padding-block:.15rem}
 .pub-photos{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.4rem;margin-bottom:.4rem}
