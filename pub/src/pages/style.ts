@@ -9,12 +9,16 @@ export const STYLE = `
 main .pub-day h2{border:0;padding:0;font-size:.95rem;font-weight:700;margin:2.6rem 0 .4rem;color:var(--text-muted)}
 main .pub-day:first-of-type h2{margin-top:0}
 .pub-list{list-style:none;padding:0;margin:0}
-.pub-list li{border-bottom:1px solid color-mix(in srgb,var(--border) 55%,transparent);padding:.75rem 0;margin:0}
+.pub-list li{border-bottom:1px solid color-mix(in srgb,var(--border) 55%,transparent);padding-block:.75rem;margin:0}
+.pub-entry{position:relative;padding-left:1.75rem}
 .pub-entry p{margin:0}
 .pub-title,.pub-text{line-height:1.65}
 .pub-title{font-size:1rem;font-weight:700;margin:0}
 .pub-title a{display:inline-block;color:var(--text)}
 .pub-title+.pub-text{margin-top:.1rem}
+.pub-mark{width:1rem;height:1rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;color:var(--text-muted);position:absolute;left:0;margin-top:.35rem}
+.pub-single>.pub-mark:has(+.pub-title){margin-top:.5rem}
+.pub-entry .pub-comment{margin:.35rem 0 .1rem;padding-left:.75rem;border-left:2px solid var(--border);color:var(--text-muted);font-size:.875rem;line-height:1.6}
 .pub-text p+p{margin-top:.7rem}
 .pub-text a{padding-block:.15rem}
 .pub-photos{display:flex;flex-wrap:wrap;align-items:flex-start;gap:.4rem;margin-bottom:.4rem}
