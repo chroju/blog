@@ -2,13 +2,15 @@ import { isRecord } from '../http.ts'
 import { BlueskyClient } from './bluesky-session.ts'
 import { type PreparedCard, loadThumbnail, prepareCard, skipped } from './card.ts'
 import { compose, linkFacets, plainText } from './compose.ts'
-import { type Reply, errorCode, failure, isOk, isServerFailure } from './http.ts'
+import { type Reply, errorCode, failure, isOk, isServerFailure, withDeadline } from './http.ts'
 import { type Image, MAX_IMAGES, loadImage, selectImages, shrinkImage } from './photos.ts'
 import { type DeliveryContext, DeliveryError, type SyndicationAdapter } from './types.ts'
 
 const COLLECTION = 'app.bsky.feed.post'
 const LIMITS = { graphemes: 300, bytes: 3000, shortenLinks: true }
 const MAX_IMAGE_BYTES = 2_000_000
+/** サムネイルの取得から送信まで。1回の試行の期限（20秒）のうち、投稿に使う時間を残す */
+const THUMBNAIL_TIMEOUT_MS = 8_000
 
 interface Payload {
   record: Record<string, unknown>
@@ -25,12 +27,12 @@ export const bluesky: SyndicationAdapter = {
   uid: 'bluesky',
   name: 'Bluesky',
 
-  async prepare(item, { env, signal }): Promise<Payload> {
+  async prepare(item, { env, delivery, signal }): Promise<Payload> {
     const { images, omitted } = await selectImages(item, env, MAX_IMAGES)
     const segments = compose(item, LIMITS, omitted)
     const facets = linkFacets(segments)
     // 画像とカードは同時に付けられない。カードの URL は本文にもあるので、画像を優先する
-    const card = images.length ? undefined : await prepareCard(item, signal)
+    const card = images.length ? undefined : await prepareCard(item, signal, delivery.attempts === 1)
     return {
       record: {
         $type: COLLECTION,
@@ -95,10 +97,14 @@ async function uploadImages(client: BlueskyClient, images: Image[], { env, signa
 
 /** 画像がなくてもカードは成り立つため、失敗しても投稿は続ける */
 async function uploadThumbnail(client: BlueskyClient, { image }: PreparedCard, { env, signal }: DeliveryContext): Promise<{ thumb?: unknown }> {
-  const bytes = image && (await loadThumbnail(env.IMAGES, image, signal))
-  if (!bytes) return {}
+  if (!image) return {}
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(THUMBNAIL_TIMEOUT_MS)])
+  const work = async () => {
+    const bytes = await loadThumbnail(env.IMAGES, image, limit)
+    return bytes ? { thumb: await uploadBlob(client, bytes) } : {}
+  }
   try {
-    return { thumb: await uploadBlob(client, bytes) }
+    return await withDeadline('サムネイル', limit, work())
   } catch (error) {
     skipped('upload', error)
     return {}

@@ -16,10 +16,14 @@ export interface PreparedCard {
   image?: string
 }
 
-/** リンクカードを作り、リンク先の説明文と画像で補う。補えなくても配信は続ける */
-export async function prepareCard(item: SyndicationItem, signal: AbortSignal): Promise<PreparedCard | undefined> {
+/**
+ * リンクカードを作り、リンク先の説明文と画像で補う。補えなくても配信は続ける。
+ * ページの解析が CPU の上限で打ち切られても次は送れるよう、fetches は最初の試行だけ true にする。
+ */
+export async function prepareCard(item: SyndicationItem, signal: AbortSignal, fetches: boolean): Promise<PreparedCard | undefined> {
   const external = cardOf(item)
   if (!external) return undefined
+  if (!fetches) return { external }
   // 対象に URL がなく、Pub の投稿自身を指す場合は、取得しても得るものがない
   if (item.kind === 'post' && external.uri === item.url) return { external }
   try {
