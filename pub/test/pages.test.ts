@@ -96,6 +96,17 @@ test('日本時間の日付でまとめ、新しい順に並べる', async () =>
   ])
 })
 
+test('ファビコンは、対象に URL がある投稿だけに、出典の直前へ付ける', async () => {
+  const cite = (properties: object) => [{ type: ['h-cite'], properties }]
+  const withUrl = await pub.created({ 'read-of': cite({ name: ['書名'], author: ['著者名'], url: ['https://books.example.com:8443/1'] }), 'read-status': ['finished'] })
+  const withoutUrl = await pub.created({ 'read-of': cite({ name: ['書名'], author: ['著者名'] }), 'read-status': ['finished'] })
+  const single = await page(withUrl)
+  assert.match(single, /<span>読んだ · <img class="pub-favicon" src="[^"]*;domain=books\.example\.com"[^>]*>著者名<\/span>/)
+  // ブログの article p img の余白と枠線を打ち消す
+  assert.match(single, /\.pub-favicon\{[^}]*margin:0 \.35rem 0 0;border:0/)
+  assert.doesNotMatch(main(await page(withoutUrl)), /pub-favicon/)
+})
+
 test('種別で絞り込み、その種別の RSS を示す', async () => {
   for (const type of POST_TYPES) await insert(type, { content: [`本文-${type}`] })
   for (const type of POST_TYPES) {

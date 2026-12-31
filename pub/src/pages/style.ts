@@ -25,7 +25,7 @@ main .pub-day:first-of-type h2{margin-top:0}
 .pub-side{display:flex;flex-shrink:0;align-items:center;gap:.7rem;margin-left:auto}
 .pub-meta a{color:var(--text-muted)}
 .pub-meta a:hover{color:var(--accent)}
-.pub-favicon{display:inline-block;width:1rem;height:1rem;margin-right:.35rem;vertical-align:-.15em;border-radius:2px}
+.pub-favicon{display:inline-block;width:1rem;height:1rem;margin:0 .35rem 0 0;border:0;cursor:inherit;vertical-align:-.15em;border-radius:2px}
 .pub-icon{display:inline-flex;padding:.3rem;margin:-.3rem}
 .pub-icon svg{width:.85rem;height:.85rem;fill:currentColor}
 .pub-more{display:flex;flex-wrap:wrap;gap:.2rem 1.5rem;margin:2.5rem 0 0;font-size:.9rem}
