@@ -233,6 +233,8 @@ npx wrangler rollback <version-id> -c pub/wrangler.jsonc
 | `delivery.interrupted`、`delivery.success_not_recorded` | 配信の結果を記録できなかった。SNS に投稿されている可能性がある |
 | `media.transform` | 画像を変換できなかった |
 | `auth.config` | `PUB_TOKENS` が正しい JSON ではない |
+| `feed.failed` | ブログの RSS を確認できなかった。次の Cron で確認し直す |
+| `feed.too_many_items` | 新しい記事が一度に4件以上見つかったため、通知しなかった |
 | `enrich.failed` | ページのタイトルを取得できなかった。投稿は保存されている |
 | `unhandled` | 想定外のエラー |
 

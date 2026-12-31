@@ -337,6 +337,30 @@ describe('配信', () => {
     assert.equal((await rows(url)).pleroma!.status, 'succeeded')
   })
 
+  test('RSS で見つけた記事を同じ回に送り、ほかの配信をした回は次の回に送る', async () => {
+    const feed = (...slugs: string[]) =>
+      sns.pages.set('https://chroju.dev/feed.xml', () =>
+        new Response(slugs.map((slug, i) => `<item><title>${slug}</title><link>https://chroju.dev/blog/${slug}</link><pubDate>${new Date(Date.UTC(2026, 0, slugs.length - i)).toUTCString()}</pubDate></item>`).join('')))
+    const statuses = async () =>
+      (await pub.db.prepare(`SELECT title || ' ' || target || ' ' || status AS s FROM deliveries JOIN announcements a ON a.id = source_id ORDER BY s`).all<{ s: string }>()).results.map(({ s }) => s)
+    feed('a')
+    await cron()
+    assert.deepEqual(await statuses(), [])
+    feed('b', 'a')
+    await cron()
+    assert.deepEqual(await statuses(), ['b bluesky succeeded', 'b pleroma succeeded'])
+
+    sns.intercept = (name) => (name === 'putRecord' ? failWith(503) : undefined)
+    await publish({ content: ['再試行になる投稿'] }, ['bluesky'])
+    sns.intercept = () => undefined
+    feed('c', 'b', 'a')
+    await retryNow()
+    assert.deepEqual((await statuses()).slice(2), ['c bluesky pending', 'c pleroma pending'])
+    await pub.db.prepare('UPDATE deliveries SET updated_at = 0').run()
+    await cron()
+    assert.deepEqual((await statuses()).slice(2), ['c bluesky succeeded', 'c pleroma succeeded'])
+  })
+
   test('更新通知をタイトルと URL で送る', async () => {
     const url = 'https://chroju.dev/blog/a'
     const response = await pub.postJson('/pub/announce', { url, title: '記事', summary: '概要' })
@@ -447,7 +471,8 @@ describe('Bluesky', () => {
       await retryNow()
       const { description, thumb } = await cardOf(url)
       assert.deepEqual([description, thumb.mimeType], ['説明', 'image/webp'])
-      assert.deepEqual(sns.fetched, [link, image, image])
+      // Cron が確認するブログの RSS は除く
+      assert.deepEqual(sns.fetched.filter((url) => !/feed\.xml$|\/rss$/.test(url)), [link, image, image])
     })
   })
 

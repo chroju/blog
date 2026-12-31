@@ -7,13 +7,14 @@
 - 独立した Worker `chroju-dev-pub` を、zone route `chroju.dev/pub*` で動かします。ブログの Worker `chroju-dev`（静的アセットのみ）は変更しません。
 - コードは同じリポジトリの `pub/` に置きます。レイアウトは `src/templates/html.ts` を共有します。
 - D1（`DB`）に投稿、配信状態、配信履歴を、R2（`MEDIA`）に画像を保存します。Images binding（`IMAGES`）で画像の縮小とメタデータ除去を行います。
-- Cron Trigger（15分ごと）で未完了の配信を再試行します。Queues は使いません。
+- Cron Trigger（15分ごと）で、ブログの新しい記事を確認し、未完了の配信を再試行します。Queues は使いません。
 
 ```
 クライアント ─ Bearer ─▶ Worker ─ 1トランザクション ─▶ D1（posts + deliveries）
                            │ 201 + Location を返す
                            └ waitUntil ─▶ 配信処理 ─▶ Bluesky / Pleroma
-Cron（15分ごと）───────────────▶ 配信処理（期限が来た未完了分）
+Cron（15分ごと）─┬─────────────▶ 配信処理（期限が来た未完了分）
+                 └ ブログの RSS を確認 ─▶ 更新通知を登録 ─▶ 配信処理
 ```
 
 ## URL
@@ -125,7 +126,7 @@ announcements(id PK, url UNIQUE, title, summary, created_at)
 deliveries(id PK, source_type 'post'|'announcement', source_id, target, status, payload JSON NULL, remote_key, attempts, next_attempt_at, lease_until, first_attempt_at, uncertain, last_error, remote_id, remote_url, created_at, updated_at, UNIQUE(source_type, source_id, target))
 delivery_attempts(id PK, delivery_id, started_at, finished_at, outcome, error)
 media(id PK, content_type, size, width, height, created_at)
-service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション
+service_state(key PK, value JSON, updated_at)   -- Bluesky のセッション、RSS の確認の記録
 ```
 
 時刻は UNIX ミリ秒です。`published` は指定された文字列をオフセット付きのまま残します。日付ごとの表示は日本時間を基準にします。並び順は `published_at DESC, id DESC` です。
@@ -183,6 +184,17 @@ interface SyndicationAdapter {
 `{url, title, summary?, targets?}`（JSON / form）。`targets` の既定は変数 `ANNOUNCE_TARGETS`。URL のホストは変数 `ANNOUNCE_HOSTS` に限り、`/pub` 以下の URL は拒否します。新規は 202、既に受け付けた URL は 200 で、どちらも配信状態を返します。配信先が1つも設定されていなければ、何も保存せず 503 を返します（受け付けると、同じ URL を後から通知できないため）。Pub の一覧と RSS には載せません。
 
 URL は https にそろえ、フラグメント、末尾スラッシュ、連続するスラッシュ、計測用のパラメータを除き、パスのパーセントエンコーディングの表記を統一してから比べます。`.html` の有無など、サーバー次第の違いは同じとみなしません。
+
+### ブログの RSS の確認
+
+Cron のたびに、変数 `ANNOUNCE_FEEDS` の RSS 2.0 を取得し、新しい記事を更新通知として登録します。見つけた記事は同じ回に SNS へ送ります。再試行などほかの配信をした回は、次の回に送ります。
+
+- 先頭の 256 KB から、最大20件を読みます。全文を載せた RSS は大きく、CPU 時間の上限があるためです。`ETag` があれば、変わっていない RSS は 304 で済ませます。
+- 確認済みの URL（200件まで）と、確認した範囲で最も古い日時を `service_state` に保存します。URL が未確認で、日時がその範囲より新しい記事だけを通知します。記事の削除で範囲に入ってきた過去の記事は通知しません。
+- 最初の確認と、7日より長く確認していなかった後の確認では、記録だけを行います。
+- 一度に4件以上見つかったら、通知せずに確認済みとし、`feed.too_many_items` をログに残します。
+- 取得や解析に失敗したら、記録を変えずに `feed.failed` をログに残し、次の回に確認し直します。
+- 外部への要求は1回の実行につき RSS ごとに1件です。転送はたどりません。
 
 ## 公開ページ
 

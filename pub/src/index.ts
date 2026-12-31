@@ -2,6 +2,7 @@ import { handleAnnounce } from './announce.ts'
 import { handleDeliveries, handleRetry } from './deliveries.ts'
 import { processDeliveries } from './delivery/index.ts'
 import type { Env } from './env.ts'
+import { checkFeeds } from './feeds.ts'
 import { HttpError, errorResponse } from './http.ts'
 import { handleMediaUpload, serveMedia } from './media.ts'
 import { handleMicropubPost, handleMicropubQuery } from './micropub/handler.ts'
@@ -82,6 +83,9 @@ export default {
   },
 
   async scheduled(_controller, env) {
-    await processDeliveries(env)
+    const processed = await processDeliveries(env)
+    const deliveryIds = await checkFeeds(env)
+    // 見つけた記事はすぐに送る。ほかの配信をした回は、外部への要求の上限に収めるため次の回に送る
+    if (processed === 0 && deliveryIds.length > 0) await processDeliveries(env, deliveryIds)
   },
 } satisfies ExportedHandler<Env>

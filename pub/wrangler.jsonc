@@ -26,6 +26,8 @@
   "vars": {
     "BASE_URL": "https://chroju.dev",
     "ANNOUNCE_HOSTS": ["chroju.dev", "chroju.hatenablog.jp"],
-    "ANNOUNCE_TARGETS": ["bluesky", "pleroma"]
+    "ANNOUNCE_TARGETS": ["bluesky", "pleroma"],
+    // 新しい記事を Cron で確認するブログの RSS（src/feeds.ts）
+    "ANNOUNCE_FEEDS": ["https://chroju.dev/feed.xml", "https://chroju.hatenablog.jp/rss"]
   }
 }

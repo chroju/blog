@@ -437,102 +437,20 @@ javascript:(()=>{fetch('https://chroju.dev/pub/micropub',{method:'POST',headers:
 
 ## ブログの更新通知
 
-Pub はブログを監視しません。記事を公開した側から `/pub/announce` を呼びます。どちらの方法も `announce` だけを許可したトークンを使います。
+Pub は15分ごとに次の RSS を確認し、新しい記事を見つけると Bluesky と Pleroma に知らせます。操作は不要です。
 
-### GitHub Actions（chroju.dev/blog）
+- `https://chroju.dev/feed.xml`
+- `https://chroju.hatenablog.jp/rss`
 
-次の例は有効にしていません。使うには、リポジトリの Secret `PUB_ANNOUNCE_TOKEN` にトークンを登録し、このジョブを `.github/workflows/deploy.yml` の `jobs:` に加えます。
+通知しない場合があります。
 
-新しい記事は、push の前後の `posts/*.md` を比べて選びます。対象は、push 後に公開されていて、push 前には存在しないか `draft: true` だった記事です。既存の記事の修正は対象になりません。[`github.event.before`](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push) は push 前のコミットです。
+- 最初の確認の時点で既にあった記事。7日より長く確認が止まった後も、最初の確認として扱います。
+- 日時が、確認する範囲（先頭の20件）より古い記事。何年も前の日時を付けた下書きを公開したときなどです。
+- 一度に4件以上増えたとき。URL の変更などで過去の記事が大量に投稿されるのを防ぐためです。ログに `feed.too_many_items` を記録します。
 
-```yaml
-  announce:
-    # 記事を公開し終えてから通知する。手動実行では比較する相手がないため動かさない
-    needs: deploy
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
+記事の URL を変えたときや、確認する範囲より古い記事の日時を新しくしたときは、新しい記事として通知することがあります。通知されなかった記事は、[curl](#更新通知) で通知できます。先に curl で通知した記事を、重ねて通知することはありません。
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: npm ci
-
-      - name: Announce new posts
-        env:
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.sha }}
-          PUB_ANNOUNCE_TOKEN: ${{ secrets.PUB_ANNOUNCE_TOKEN }}
-        run: |
-          node --input-type=module <<'JS'
-          import { execFileSync } from 'node:child_process'
-          import matter from 'gray-matter'
-
-          const { BEFORE, AFTER, PUB_ANNOUNCE_TOKEN } = process.env
-          const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
-          const read = (commit, path) => matter(git('show', `${commit}:${path}`)).data
-
-          const list = (filter) =>
-            git('diff', '--name-only', '--no-renames', '-z', `--diff-filter=${filter}`, BEFORE, AFTER, '--', 'posts/*.md')
-              .split('\0')
-              .filter(Boolean)
-          const published = [
-            ...list('A').filter((path) => read(AFTER, path).draft !== true),
-            ...list('M').filter((path) => read(BEFORE, path).draft === true && read(AFTER, path).draft !== true),
-          ]
-
-          for (const path of published) {
-            const slug = path.replace(/^posts\/(.*)\.md$/, '$1')
-            const url = `https://chroju.dev/blog/${encodeURIComponent(slug)}`
-            const title = String(read(AFTER, path).title ?? slug)
-            const response = await fetch('https://chroju.dev/pub/announce', {
-              method: 'POST',
-              headers: { Authorization: `Bearer ${PUB_ANNOUNCE_TOKEN}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url, title }),
-            })
-            console.log(response.status, url)
-            if (!response.ok) {
-              console.error(await response.text())
-              process.exitCode = 1
-            }
-          }
-          JS
-```
-
-- ファイル名を変えると URL も変わるため、新しい記事として通知します。通知したくないときは、このジョブを止めてから push してください。
-- 途中で失敗したら、このジョブを再実行します。受付済みの URL は送り直されません。
-- ブログのデプロイが失敗した push の記事は、次の push では選ばれません。失敗した実行を再実行するか、[curl](#更新通知) で通知します。
-
-### はてなブログ（IFTTT）
-
-はてなブログは `https://chroju.hatenablog.jp/rss` で[最新30件の RSS を配信しています](https://help.hatenablog.com/entry/feed)。IFTTT の RSS のトリガーで新しい記事を受け取り、Webhooks のアクションで通知します。
-
-| 設定 | 値 |
-|---|---|
-| If This | RSS Feed → [New feed item](https://ifttt.com/channels/feed/triggers/5-new-feed-item) |
-| Feed URL | `https://chroju.hatenablog.jp/rss` |
-| Then That | [Webhooks](https://help.ifttt.com/hc/en-us/articles/115010230347-The-Webhooks-Service) → Make a web request |
-| URL | `https://chroju.dev/pub/announce` |
-| Method | `POST` |
-| Content Type | `application/x-www-form-urlencoded` |
-| Additional Headers | `Authorization: Bearer <トークン>` |
-| Body | `url=<<<{{EntryUrl}}>>>&title=<<<{{EntryTitle}}>>>` |
-
-次の点は未確認です。設定した後、最初の記事で結果を確かめてください。
-
-- `<<<` と `>>>` で囲むと、記号が Content Type に合わせて変換されること。変換されないと、`&` を含むタイトルが途中で切れます。
-- `EntryUrl` に元の記事の URL が入ること。短縮 URL などが入ると、Pub はホストが対象外として 400 を返し、SNS には投稿しません。
-- 設定した時点で既にある記事が、新しい記事として扱われないこと。
-- 無料プランで使えること。RSS のトリガーには Pro の表示があります。確認の間隔は、無料プランで1時間、Pro で5分とされています。
-
-IFTTT が使えないときは、記事を公開した後に [curl](#更新通知) か HTTP Shortcuts で通知します。
+確認するブログは、`pub/wrangler.jsonc` の `ANNOUNCE_FEEDS` で変更します。ホストは `ANNOUNCE_HOSTS` にも加えます。止めるには `ANNOUNCE_FEEDS` を空の配列にします。どちらも反映にはデプロイが必要です。
 
 ## エラーが返ったとき
 

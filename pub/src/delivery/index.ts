@@ -32,9 +32,9 @@ export function configuredTargets(env: Env): Target[] {
 
 /**
  * 期限が来た未完了の配信を処理する。ids を渡すと、その配信だけを対象にする。
- * 配信先が違えば並行して送り、一方の失敗や遅れが他方に影響しないようにする。
+ * 配信先が違えば並行して送り、一方の失敗や遅れが他方に影響しないようにする。処理した件数を返す。
  */
-export async function processDeliveries(env: Env, ids?: string[]): Promise<void> {
+export async function processDeliveries(env: Env, ids?: string[]): Promise<number> {
   const due = await sweepDue(env.DB, { ids, now: Date.now(), limit: MAX_PER_RUN })
   const byTarget = Map.groupBy(due, ({ target }) => target)
   await Promise.all(
@@ -50,6 +50,7 @@ export async function processDeliveries(env: Env, ids?: string[]): Promise<void>
       }
     })
   )
+  return due.length
 }
 
 async function processOne(env: Env, id: string): Promise<void> {
