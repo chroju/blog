@@ -29,7 +29,7 @@ const MARKS: Record<PostType | 'blog', string> = {
   watch: 'M3 5h18v14H3zM10 9l5 3-5 3z',
   listen: 'M4 14v-2a8 8 0 0116 0v2M4 14h3v6H4zM17 14h3v6h-3z',
   photo: 'M3 5h18v14H3zM21 16l-5-5-8 8M7.5 9.5h.01',
-  blog: 'M5 3h10l4 4v14H5zM15 3v4h4M9 12h6M9 16h6',
+  blog: 'M4 5h16v11h-9l-5 4v-4H4z',
 }
 
 function mark(name: PostType | 'blog'): Raw {
