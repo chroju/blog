@@ -1,18 +1,22 @@
 import { isRecord } from '../http.ts'
 import { BlueskyClient } from './bluesky-session.ts'
-import { cardOf, compose, linkFacets, plainText } from './compose.ts'
-import { type Reply, errorCode, failure, isOk, isServerFailure } from './http.ts'
+import { type PreparedCard, loadThumbnail, prepareCard, skipped } from './card.ts'
+import { compose, linkFacets, plainText } from './compose.ts'
+import { type Reply, errorCode, failure, isOk, isServerFailure, withDeadline } from './http.ts'
 import { type Image, MAX_IMAGES, loadImage, selectImages, shrinkImage } from './photos.ts'
 import { type DeliveryContext, DeliveryError, type SyndicationAdapter } from './types.ts'
 
 const COLLECTION = 'app.bsky.feed.post'
 const LIMITS = { graphemes: 300, bytes: 3000, shortenLinks: true }
 const MAX_IMAGE_BYTES = 2_000_000
+/** サムネイルの取得から送信まで。1回の試行の期限（20秒）のうち、投稿に使う時間を残す */
+const THUMBNAIL_TIMEOUT_MS = 8_000
 
 interface Payload {
   record: Record<string, unknown>
   /** 未参照の blob は PDS から消えるため、試行のたびにアップロードして record に加える */
   images: Image[]
+  card?: PreparedCard
 }
 
 /**
@@ -23,26 +27,26 @@ export const bluesky: SyndicationAdapter = {
   uid: 'bluesky',
   name: 'Bluesky',
 
-  async prepare(item, { env }): Promise<Payload> {
+  async prepare(item, { env, delivery, signal }): Promise<Payload> {
     const { images, omitted } = await selectImages(item, env, MAX_IMAGES)
     const segments = compose(item, LIMITS, omitted)
     const facets = linkFacets(segments)
     // 画像とカードは同時に付けられない。カードの URL は本文にもあるので、画像を優先する
-    const card = images.length ? undefined : cardOf(item)
+    const card = images.length ? undefined : await prepareCard(item, signal, delivery.attempts === 1)
     return {
       record: {
         $type: COLLECTION,
         text: plainText(segments),
         createdAt: new Date().toISOString(),
         ...(facets.length && { facets }),
-        ...(card && { embed: { $type: 'app.bsky.embed.external', external: card } }),
       },
       images,
+      ...(card && { card }),
     }
   },
 
   async deliver(payload, ctx) {
-    const { record, images } = payload as Payload
+    const { record, images, card } = payload as Payload
     const client = new BlueskyClient(ctx.env, ctx.signal)
     const did = await client.did()
     const rkey = ctx.delivery.remoteKey!
@@ -51,14 +55,16 @@ export const bluesky: SyndicationAdapter = {
     // 届いていれば、画像を送り直さずに終える
     if (ctx.delivery.uncertain && (await exists(client, did, rkey))) return posted
 
-    const embed = images.length ? { embed: { $type: 'app.bsky.embed.images', images: await uploadImages(client, images, ctx) } } : {}
+    let embed: Record<string, unknown> | undefined
+    if (images.length) embed = { $type: 'app.bsky.embed.images', images: await uploadImages(client, images, ctx) }
+    else if (card) embed = { $type: 'app.bsky.embed.external', external: { ...card.external, ...(await uploadThumbnail(client, card, ctx)) } }
     await ctx.confirm()
     const reply = await client.call(
       'com.atproto.repo.putRecord',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: did, collection: COLLECTION, rkey, swapRecord: null, record: { ...record, ...embed } }),
+        body: JSON.stringify({ repo: did, collection: COLLECTION, rkey, swapRecord: null, record: { ...record, ...(embed && { embed }) } }),
       },
       { creates: true }
     )
@@ -84,11 +90,31 @@ async function uploadImages(client: BlueskyClient, images: Image[], { env, signa
   // メモリに載せる画像を1枚ずつにするため、並列にしない
   for (const { id, alt, width, height } of images) {
     const bytes = await shrinkImage(env.IMAGES, await loadImage(env, id, signal), MAX_IMAGE_BYTES, signal)
-    const reply = await client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: bytes })
-    if (!isOk(reply)) throw failure('Bluesky uploadBlob', reply)
-    uploaded.push({ image: blobOf(reply), alt, aspectRatio: { width, height } })
+    uploaded.push({ image: await uploadBlob(client, bytes), alt, aspectRatio: { width, height } })
   }
   return uploaded
+}
+
+/** 画像がなくてもカードは成り立つため、失敗しても投稿は続ける */
+async function uploadThumbnail(client: BlueskyClient, { image }: PreparedCard, { env, signal }: DeliveryContext): Promise<{ thumb?: unknown }> {
+  if (!image) return {}
+  const limit = AbortSignal.any([signal, AbortSignal.timeout(THUMBNAIL_TIMEOUT_MS)])
+  const work = async () => {
+    const bytes = await loadThumbnail(env.IMAGES, image, limit)
+    return bytes ? { thumb: await uploadBlob(client, bytes) } : {}
+  }
+  try {
+    return await withDeadline('サムネイル', limit, work())
+  } catch (error) {
+    skipped('upload', error)
+    return {}
+  }
+}
+
+async function uploadBlob(client: BlueskyClient, bytes: Uint8Array<ArrayBuffer>): Promise<Record<string, unknown>> {
+  const reply = await client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: bytes })
+  if (!isOk(reply)) throw failure('Bluesky uploadBlob', reply)
+  return blobOf(reply)
 }
 
 function blobOf({ body }: Reply): Record<string, unknown> {

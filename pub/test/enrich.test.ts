@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { extractTitle, fetchTitle } from '../src/enrich.ts'
+import { fetchPage, parsePage } from '../src/page.ts'
 import { eventually, mockNetwork, startPub } from './helper.ts'
 
 const network = mockNetwork()
@@ -116,7 +116,9 @@ describe('補完と、利用者の更新や削除との競合', () => {
   })
 })
 
-describe('fetchTitle', () => {
+const fetchTitle = async (url: string) => (await fetchPage(url))?.title ?? null
+
+describe('fetchPage', () => {
   test('公開ホストへの転送を3回まで追う', async () => {
     network.respond((url, init) => {
       assert.equal(init.redirect, 'manual')
@@ -158,12 +160,23 @@ describe('fetchTitle', () => {
   })
 })
 
-test('extractTitle は壊れた HTML でも短時間で終わる', () => {
-  assert.equal(extractTitle('<TITLE lang=ja>\n a \n b </TITLE>'), 'a b')
-  assert.equal(extractTitle(`<meta content='it"s > ok' property=og:title><title>x</title>`), 'it"s > ok')
-  assert.equal(extractTitle('<title>閉じていない'), null)
-  assert.equal(extractTitle('<title>&toString; &valueOf; &amp;</title>'), '&toString; &valueOf; &')
+const title = (html: string) => parsePage(html).title
+
+test('parsePage は壊れた HTML でも短時間で終わる', () => {
+  assert.equal(title('<TITLE lang=ja>\n a \n b </TITLE>'), 'a b')
+  assert.equal(title(`<meta content='it"s > ok' property=og:title><title>x</title>`), 'it"s > ok')
+  assert.equal(title('<title>閉じていない'), null)
+  assert.equal(title('<title>&toString; &valueOf; &amp;</title>'), '&toString; &valueOf; &')
   const started = performance.now()
-  for (const part of ['<title', '<title>', '<meta ', '<meta a="', '<meta a=\'b" ']) extractTitle(part.repeat(500_000 / part.length))
+  for (const part of ['<title', '<title>', '<meta ', '<meta a="', '<meta a=\'b" ']) parsePage(part.repeat(500_000 / part.length))
   assert.ok(performance.now() - started < 1_000)
+})
+
+test('説明文と画像の URL を読む', () => {
+  const base = new URL('https://example.com/a/b')
+  const html = `<meta name="description" content="説明">
+    <meta property="og:description" content=" OG &amp;\n 説明 "><meta property="og:image" content="/i.png?a=1&amp;b=2"><meta property="og:image" content="/2.png">`
+  assert.deepEqual(parsePage(html, base), { title: null, description: 'OG & 説明', image: 'https://example.com/i.png?a=1&b=2' })
+  assert.equal(parsePage('<meta name="description" content="説明">').description, '説明')
+  assert.equal(parsePage('<meta property="og:image" content="http://[">', base).image, null)
 })

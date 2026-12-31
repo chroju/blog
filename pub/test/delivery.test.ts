@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { deflateSync, crc32 } from 'node:zlib'
 import { randomBytes } from 'node:crypto'
+import { bluesky as adapter } from '../src/delivery/bluesky.ts'
 import { processDeliveries } from '../src/delivery/index.ts'
 import { claimDelivery, recordCanceled, recordFailure, savePayload, sweepDue } from '../src/delivery/store.ts'
+import type { DeliveryContext, SyndicationItem } from '../src/delivery/types.ts'
 import type { Env } from '../src/env.ts'
 import { DID, FakeSns, SECRETS } from './delivery-sns.ts'
 import { eventually, idOf, location, mockNetwork, startPub } from './helper.ts'
@@ -359,11 +361,131 @@ describe('Bluesky', () => {
     assert.equal(sns.last('putRecord').json.swapRecord, null)
   })
 
+  describe('リンク先の説明文と画像', () => {
+    const link = 'https://example.com/article'
+    const image = 'https://cdn.example.com/og.png'
+    const cite = { type: ['h-cite'], properties: { name: ['題'], url: [link] } }
+    const html = (body: string) => () => new Response(body, { headers: { 'Content-Type': 'text/html' } })
+    const ogp = (src = image) => html(`<head><meta property="og:description" content="説明"><meta property="og:image" content="${src}"></head>`)
+    const png = (size: number) => () => new Response(noisePng(size), { headers: { 'Content-Type': 'image/png' } })
+    const cardOf = async (url: string) => {
+      const row = (await rows(url)).bluesky!
+      assert.equal(row.status, 'succeeded', row.last_error ?? '')
+      return sns.records.get(row.remote_key).embed.external
+    }
+
+    test('カードに入れ、画像は縮小して送る', async () => {
+      sns.pages.set(link, ogp()).set(image, png(1600))
+      const { thumb, ...card } = await cardOf(await publish({ 'bookmark-of': [cite] }, ['bluesky']))
+      assert.deepEqual(card, { uri: link, title: '題', description: '説明' })
+      assert.equal(thumb.mimeType, 'image/webp')
+      const { body } = sns.last('uploadBlob')
+      assert.equal(body.toString('latin1', 8, 12), 'WEBP')
+      assert.ok(body.length <= 1_000_000)
+      assert.deepEqual(sns.fetched, [link, image])
+    })
+
+    test('更新通知では、指定された概要を優先する', async () => {
+      const url = 'https://chroju.dev/blog/ogp'
+      sns.pages.set(url, ogp()).set(image, png(8))
+      const { id } = (await (await pub.postJson('/pub/announce', { url, title: '記事', summary: '概要', targets: ['bluesky'] })).json()) as { id: string }
+      await settled(id)
+      const { description, thumb } = await cardOf(id)
+      assert.deepEqual([description, thumb.mimeType], ['概要', 'image/webp'])
+    })
+
+    const unusable: Record<string, () => Response> = {
+      '画像がない': () => new Response('', { status: 404 }),
+      '画像ではない': () => new Response('<svg/>', { headers: { 'Content-Type': 'image/png' } }),
+      '壊れている': () => new Response('\x89PNG\r\n\x1a\n壊れた', { headers: { 'Content-Type': 'image/png' } }),
+      '大きすぎる': () => new Response(new Uint8Array(10_000_001).fill(0xff)),
+      '内部のホストへ転送される': () => new Response(null, { status: 302, headers: { Location: 'http://169.254.169.254/' } }),
+    }
+    for (const [name, respond] of Object.entries(unusable)) {
+      test(`${name}なら、画像なしで送る`, async () => {
+        sns.pages.set(link, ogp()).set(image, respond)
+        const card = await cardOf(await publish({ 'bookmark-of': [cite] }, ['bluesky']))
+        assert.deepEqual(card, { uri: link, title: '題', description: '説明' })
+        assert.deepEqual(sns.fetched, [link, image])
+      })
+    }
+
+    test('内部のホストの画像は取得しない', async () => {
+      sns.pages.set(link, ogp('http://localhost/x.png'))
+      assert.equal((await cardOf(await publish({ 'bookmark-of': [cite] }, ['bluesky']))).thumb, undefined)
+      assert.deepEqual(sns.fetched, [link])
+    })
+
+    test('画像のアップロードに失敗しても、画像なしで送る', async () => {
+      sns.pages.set(link, ogp()).set(image, png(8))
+      sns.intercept = (name) => (name === 'uploadBlob' ? failWith(400) : undefined)
+      assert.equal((await cardOf(await publish({ 'bookmark-of': [cite] }, ['bluesky']))).thumb, undefined)
+    })
+
+    test('再試行では、ページを取得し直さず同じ説明文を使う', async () => {
+      sns.pages.set(link, ogp()).set(image, png(8))
+      sns.intercept = (name) => (name === 'putRecord' ? failWith(503) : undefined)
+      const url = await publish({ 'bookmark-of': [cite] }, ['bluesky'])
+      sns.intercept = () => undefined
+      sns.pages.set(link, html('<meta name="description" content="別の説明">'))
+      await retryNow()
+      const { description, thumb } = await cardOf(url)
+      assert.deepEqual([description, thumb.mimeType], ['説明', 'image/webp'])
+      assert.deepEqual(sns.fetched, [link, image, image])
+    })
+  })
+
+  describe('アダプターだけを動かす', () => {
+    const link = 'https://example.com/article'
+    const external = { uri: link, title: '題', description: '説明' }
+    const record = { $type: 'app.bsky.feed.post', text: '題', createdAt: new Date().toISOString() }
+    const context = (attempts: number, IMAGES?: unknown) =>
+      ({
+        env: { DB: pub.db, IMAGES, BLUESKY_IDENTIFIER: 'example.test', ...SECRETS },
+        delivery: { remoteKey: '3222222222222', attempts, uncertain: false },
+        signal: AbortSignal.timeout(20_000),
+        confirm: async () => {},
+      }) as unknown as DeliveryContext
+
+    test('画像の変換が終わらなくても、時間を残して投稿する', async () => {
+      const image = 'https://example.com/og.png'
+      sns.pages.set(image, () => new Response(noisePng(8)))
+      const stream = new Promise(() => {})
+      const stalled = { input: () => ({ transform: () => ({ output: () => stream }) }) }
+      const { timeout } = AbortSignal
+      AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms === 8_000 ? 200 : ms)
+      const started = performance.now()
+      try {
+        await adapter.deliver({ record, images: [], card: { external, image } }, context(1, stalled))
+      } finally {
+        AbortSignal.timeout = timeout
+      }
+      assert.ok(performance.now() - started < 5_000)
+      assert.deepEqual(sns.records.get('3222222222222').embed, { $type: 'app.bsky.embed.external', external })
+    })
+
+    test('以前の形で保存した送信内容も、そのまま送る', async () => {
+      const embed = { $type: 'app.bsky.embed.external', external }
+      await adapter.deliver({ record: { ...record, embed }, images: [] }, context(2))
+      assert.deepEqual(sns.records.get('3222222222222').embed, embed)
+    })
+
+    test('最初の試行が内容の確定前に中断していたら、リンク先を取得せずに送る', async () => {
+      const item: SyndicationItem = { kind: 'announcement', url: link, announcement: { id: 'x', url: link, title: '題', summary: null, createdAt: 0 } as never }
+      sns.pages.set(link, () => new Response('<meta name="description" content="説明">', { headers: { 'Content-Type': 'text/html' } }))
+      const prepare = async (attempts: number) => ((await adapter.prepare(item, context(attempts))) as any).card.external.description
+      assert.equal(await prepare(1), '説明')
+      assert.equal(await prepare(2), '')
+      assert.deepEqual(sns.fetched, [link])
+    })
+  })
+
   test('URL のない書籍はパーマリンクを付ける', async () => {
     const url = await publish({ 'read-of': ['本'] }, ['bluesky'])
     const record = sns.records.get((await rows(url)).bluesky!.remote_key)
     assert.equal(record.text, `本\n${url}`)
     assert.equal(record.embed.external.uri, url)
+    assert.deepEqual(sns.fetched, [])
   })
 
   test('内容が一致しない投稿が既にあれば、InvalidSwap を成功とみなす', async () => {
