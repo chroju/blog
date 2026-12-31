@@ -318,6 +318,14 @@ npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM
 
 一度表示したブラウザには、最長1年間キャッシュが残ります。
 
+## 更新通知を一覧から消す
+
+更新通知を削除する API はありません。記事を取り下げたときなどは、D1 から直接消します。SNS の投稿は残るので、必要なら SNS 側で削除します。
+
+```sh
+npx wrangler d1 execute DB --remote -c pub/wrangler.jsonc --command "DELETE FROM announcements WHERE url = '<記事の URL>'"
+```
+
 ## トークンの交換
 
 漏えいが疑われるときは、すぐに `npm run pub:token remove` で該当するトークンを無効にします。

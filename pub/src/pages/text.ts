@@ -17,8 +17,8 @@ const READ_VERBS: Record<ReadStatus, string> = { 'to-read': '読みたい', read
 const segmenter = new Intl.Segmenter('ja', { granularity: 'grapheme' })
 
 /** 投稿の日時を日本時間で表す。投稿時のオフセットがまちまちでも、日付の区切りと並び順がずれない */
-export function japanTime(post: Post): { iso: string; date: string; time: string } {
-  const iso = nowInJapan(post.publishedAt)
+export function japanTime({ publishedAt }: { publishedAt: number }): { iso: string; date: string; time: string } {
+  const iso = nowInJapan(publishedAt)
   return { iso, date: iso.slice(0, 10), time: iso.slice(11, 16) }
 }
 

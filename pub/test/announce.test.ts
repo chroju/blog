@@ -58,12 +58,13 @@ describe('更新通知', () => {
     assert.equal(await pub.count('deliveries'), before + 2)
   })
 
-  test('フォームと targets の指定に対応し、一覧と RSS には載せない', async () => {
+  test('フォームと targets の指定に対応し、一覧に載せ、RSS には載せない', async () => {
     const body = new URLSearchParams({ access_token: TOKEN, url: 'https://chroju.dev/blog/form', title: 'フォームの記事', targets: 'pleroma' })
     const response = await pub.request('/pub/announce', { method: 'POST', body })
     assert.equal(response.status, 202)
     assert.deepEqual(((await response.json()) as any).deliveries.map((d: any) => d.target), ['pleroma'])
-    for (const path of ['/pub', '/pub/feed.xml']) assert.doesNotMatch(await (await pub.request(path)).text(), /フォームの記事/)
+    assert.match(await (await pub.request('/pub')).text(), /フォームの記事/)
+    assert.doesNotMatch(await (await pub.request('/pub/feed.xml')).text(), /フォームの記事/)
   })
 
   test('対象外の URL と不正な入力を拒否する', async () => {
