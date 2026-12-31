@@ -322,7 +322,7 @@ describe('配信', () => {
     assert.equal((await rows(url)).pleroma!.attempts, 0)
     finish()
     await settled(url)
-    assert.equal(sns.last('statuses').json.status, '後から取得した題\nhttps://example.com/slow')
+    assert.equal(sns.last('statuses').json.status, '後から取得した題 https://example.com/slow')
   })
 
   test('waitUntil が始まらなかった行は、1分たてば Cron が送る', async () => {
@@ -361,15 +361,15 @@ describe('配信', () => {
     assert.deepEqual((await statuses()).slice(2), ['c bluesky succeeded', 'c pleroma succeeded'])
   })
 
-  test('更新通知をタイトルと URL で送る', async () => {
+  test('更新通知を「書きました」、タイトル、URL で送る', async () => {
     const url = 'https://chroju.dev/blog/a'
     const response = await pub.postJson('/pub/announce', { url, title: '記事', summary: '概要' })
     const { id } = (await response.json()) as { id: string }
     const all = await settled(id)
     assert.deepEqual([all.bluesky!.status, all.pleroma!.status], ['succeeded', 'succeeded'])
-    assert.equal(sns.statuses[0].content.replace(/<br\/>/, '\n').replace(/<[^>]+>/g, ''), `記事\n${url}`)
+    assert.equal(sns.statuses[0].content.replaceAll('<br/>', '\n').replace(/<[^>]+>/g, ''), `書きました\n\n記事 ${url}`)
     const record = sns.records.get(all.bluesky!.remote_key)
-    assert.equal(record.text, `記事\n${url}`)
+    assert.equal(record.text, '書きました\n\n記事 chroju.dev/blog/a')
     assert.deepEqual(record.embed, { $type: 'app.bsky.embed.external', external: { uri: url, title: '記事', description: '概要' } })
   })
 })
@@ -380,8 +380,8 @@ describe('Bluesky', () => {
     const cite = { type: ['h-cite'], properties: { name: ['題'], url: [link] } }
     const { bluesky } = await rows(await publish({ content: ['感想'], 'bookmark-of': [cite] }, ['bluesky']))
     const record = sns.records.get(bluesky!.remote_key)
-    assert.equal(record.text, `感想\n\n題\n${link}`)
-    assert.deepEqual(record.facets, [{ index: { byteStart: 12, byteEnd: 33 }, features: [{ $type: 'app.bsky.richtext.facet#link', uri: link }] }])
+    assert.equal(record.text, '感想\n\n題 example.com/a')
+    assert.deepEqual(record.facets, [{ index: { byteStart: 12, byteEnd: 25 }, features: [{ $type: 'app.bsky.richtext.facet#link', uri: link }] }])
     assert.deepEqual(record.embed, { $type: 'app.bsky.embed.external', external: { uri: link, title: '題', description: '' } })
     assert.equal(sns.last('putRecord').json.swapRecord, null)
   })
@@ -415,7 +415,7 @@ describe('Bluesky', () => {
       const url = await publish({ content: [`これ見て ${link}`] }, ['bluesky'])
       const { thumb, ...card } = await cardOf(url)
       assert.deepEqual([card, thumb.mimeType], [{ uri: link, title: '記事の題', description: '説明' }, 'image/webp'])
-      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).text, `これ見て ${link}`)
+      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).text, 'これ見て example.com/article')
     })
 
     test('写真があれば、本文に URL があっても写真を付ける', async () => {
@@ -534,7 +534,7 @@ describe('Bluesky', () => {
   test('URL のない書籍はパーマリンクを付ける', async () => {
     const url = await publish({ 'read-of': ['本'] }, ['bluesky'])
     const record = sns.records.get((await rows(url)).bluesky!.remote_key)
-    assert.equal(record.text, `本\n${url}`)
+    assert.match(record.text, /^本 chroju\.dev\/pub\/\w{8}\.\.\.$/)
     assert.equal(record.embed.external.uri, url)
     assert.deepEqual(sns.fetched, [])
   })
@@ -627,7 +627,7 @@ describe('Bluesky', () => {
     const url = await publish({ content: ['散歩'], photo: [...Array(5).fill(image), 'https://example.com/x.jpg'] }, ['bluesky', 'pleroma'])
     const all = await rows(url)
     const record = sns.records.get(all.bluesky!.remote_key)
-    assert.deepEqual([record.embed.images.length, record.text], [4, `散歩\n${url}`])
+    assert.deepEqual([record.embed.images.length, record.text], [4, `散歩\n${url.slice('https://'.length, -5)}...`])
     assert.equal(sns.last('statuses').json.media_ids.length, 4)
   })
 

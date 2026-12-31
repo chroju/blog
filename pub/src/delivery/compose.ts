@@ -11,7 +11,7 @@ export interface Segment {
 export interface TextLimits {
   graphemes: number
   bytes: number
-  /** リンクを別に指定できる SNS で、長い URL の表示を縮める */
+  /** リンクを別に指定できる SNS で、URL の表示を縮める */
   shortenLinks: boolean
 }
 
@@ -27,7 +27,9 @@ interface Size {
 }
 
 const ELLIPSIS = '…'
-const MAX_LINK_TEXT = 50
+const MAX_CARD_URL = 50
+/** ブログの更新通知の書き出し */
+const ANNOUNCEMENT_LEAD = '書きました\n\n'
 const MAX_DESCRIPTION = 300
 const segmenter = new Intl.Segmenter('ja', { granularity: 'grapheme' })
 const encoder = new TextEncoder()
@@ -73,8 +75,10 @@ export function trimUrl(raw: string): string {
  */
 export function compose(item: SyndicationItem, limits: TextLimits, omitted = false): Segment[] {
   const { link } = parts(item)
+  const lead: Segment[] = item.kind === 'announcement' ? [{ text: ANNOUNCEMENT_LEAD }] : []
+  const rest = { ...limits, ...remaining(limits, lead) }
   for (const target of new Set([link, link && item.url])) {
-    const text = composeWith(item, target, limits, omitted)
+    const text = [...lead, ...composeWith(item, target, rest, omitted)]
     if (fit(text, limits).complete) return text
   }
   return [{ text: item.url, link: item.url }]
@@ -85,15 +89,15 @@ function composeWith(item: SyndicationItem, link: string | undefined, limits: Te
   const content = linkify(body).map((segment) => shorten(segment, limits))
   const footerLink = link === undefined ? [] : [shorten({ text: link, link }, limits)]
   const footer = (heading: string | undefined): Segment[] =>
-    heading ? [{ text: footerLink.length ? `${heading}\n` : heading }, ...footerLink] : footerLink
+    heading ? [{ text: footerLink.length ? `${heading} ` : heading }, ...footerLink] : footerLink
   const permalink: Segment[] =
-    item.url === link ? [] : [...(content.length ? [{ text: '\n' }] : []), { text: item.url, link: item.url }]
+    item.url === link ? [] : [...(content.length ? [{ text: '\n' }] : []), shorten({ text: item.url, link: item.url }, limits)]
   const extra = omitted ? permalink : []
 
   const full = join([...content, ...extra], footer(title))
   if (fit(full, limits).complete) return full
 
-  if (content.length === 0) return join(extra, footer(title && cut(title, remaining(limits, join(extra, [{ text: '\n' }, ...footerLink])))))
+  if (content.length === 0) return join(extra, footer(title && cut(title, remaining(limits, join(extra, [{ text: ' ' }, ...footerLink])))))
   const heading = title && cut(title, { graphemes: limits.graphemes / 3, bytes: limits.bytes / 3 })
   const ending = join([{ text: ELLIPSIS }, ...permalink], footer(heading))
   const kept = trimEnd(fit(content, remaining(limits, ending)).segments)
@@ -129,11 +133,18 @@ function join(first: Segment[], second: Segment[]): Segment[] {
 
 function displayUrl(url: string): string {
   const text = url.replace(/^https?:\/\//i, '')
-  return text.length > MAX_LINK_TEXT ? text.slice(0, MAX_LINK_TEXT - 1) + ELLIPSIS : text
+  return text.length > MAX_CARD_URL ? text.slice(0, MAX_CARD_URL - 1) + ELLIPSIS : text
 }
 
 function shorten(segment: Segment, { shortenLinks }: TextLimits): Segment {
-  return shortenLinks && segment.link && segment.text.length > MAX_LINK_TEXT ? { ...segment, text: displayUrl(segment.link) } : segment
+  return shortenLinks && segment.link ? { ...segment, text: shortUrl(segment.link) } : segment
+}
+
+/** Bluesky の公式アプリと同じ短縮表示。`chroju.dev/blog/ai_codi...` のように、スキームを省いてパスを切る */
+function shortUrl(raw: string): string {
+  const { host, pathname, search, hash } = new URL(raw)
+  const path = (pathname === '/' ? '' : pathname) + search + hash
+  return host + (path.length > 15 ? `${path.slice(0, 13)}...` : path)
 }
 
 function measure(segments: Segment[]): Size {
