@@ -9,11 +9,13 @@ import { cleanLine } from './text.ts'
 
 const TIMEOUT_MS = 5_000
 /** 全文を載せた RSS は大きいため、先頭だけを読む */
-const MAX_BYTES = 512 * 1024
+const MAX_BYTES = 256 * 1024
 const MAX_ITEMS = 20
 /** 一度にこれより多く見つかったら、URL の体系の変更などを疑い、通知しない */
 const MAX_NEW = 3
 const MAX_KNOWN = 200
+/** これより長く確認していなければ、止めていた間の記事をまとめて通知しないよう、最初の確認として扱う */
+const MAX_GAP_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_TITLE = 1_000
 
 interface Item {
@@ -28,27 +30,31 @@ interface FeedState {
   known: string[]
   /** 確認した範囲で最も古い記事の日時。記事の削除で範囲に入ってきた、これ以前の記事は通知しない */
   oldest: number
+  checkedAt: number
 }
 
-/** 自分のブログの RSS を確認し、新しい記事を更新通知として登録する。配信は行わない */
-export async function checkFeeds(env: Env): Promise<void> {
+/** 自分のブログの RSS を確認し、新しい記事を更新通知として登録する。配信は行わず、配信の ID を返す */
+export async function checkFeeds(env: Env): Promise<string[]> {
   const available = configuredTargets(env).map(({ uid }) => uid)
   const targets = (env.ANNOUNCE_TARGETS as readonly string[]).filter((target) => available.includes(target))
   // 配信先がないまま確認済みにすると、後から通知できなくなる
-  if (targets.length === 0) return
-  await Promise.all(
+  if (targets.length === 0) return []
+  const ids = await Promise.all(
     env.ANNOUNCE_FEEDS.map(async (feed) => {
       try {
-        await checkFeed(env, feed, targets)
+        return await checkFeed(env, feed, targets)
       } catch (error) {
         logError('feed.failed', error, { feed })
+        return []
       }
     })
   )
+  return ids.flat()
 }
 
-async function checkFeed(env: Env, feed: string, targets: string[]): Promise<void> {
+async function checkFeed(env: Env, feed: string, targets: string[]): Promise<string[]> {
   const key = `feed:${feed}`
+  const now = Date.now()
   const state = (await loadState(env.DB, key)) as FeedState | undefined
   const response = await fetch(feed, {
     // 配信と合わせて外部への要求の上限に収まるよう、転送はたどらない
@@ -58,7 +64,10 @@ async function checkFeed(env: Env, feed: string, targets: string[]): Promise<voi
   })
   if (response.status !== 200) {
     await response.body?.cancel()
-    if (response.status === 304 && state) return
+    if (response.status === 304 && state) {
+      await saveState(env.DB, key, { ...state, checkedAt: now })
+      return []
+    }
     throw new Error(`RSS を取得できませんでした（${response.status}）`)
   }
 
@@ -67,20 +76,25 @@ async function checkFeed(env: Env, feed: string, targets: string[]): Promise<voi
   if (items.length === 0) throw new Error('RSS に記事がありません')
 
   const known = new Set(state?.known)
-  const found = state ? items.filter(({ url, publishedAt }) => !known.has(url) && publishedAt > state.oldest) : []
+  const found = state && now - state.checkedAt <= MAX_GAP_MS ? items.filter(({ url, publishedAt }) => !known.has(url) && publishedAt > state.oldest) : []
+  const deliveryIds: string[] = []
   if (found.length > MAX_NEW) {
     logError('feed.too_many_items', '新しい記事が多すぎるため通知しません', { feed, urls: found.map(({ url }) => url) })
   } else {
     // 途中で失敗しても、登録済みの URL は次の回に重複して登録されない
-    for (const { url, title } of found.reverse()) await createAnnouncement(env.DB, { url, title }, { targets, now: Date.now() })
+    for (const { url, title } of found.reverse()) {
+      deliveryIds.push(...(await createAnnouncement(env.DB, { url, title }, { targets, now })).deliveryIds)
+    }
   }
 
   const next: FeedState = {
     etag: response.headers.get('ETag'),
     known: [...new Set([...items.map(({ url }) => url), ...known])].slice(0, MAX_KNOWN),
     oldest: Math.max(state?.oldest ?? 0, Math.min(...items.map(({ publishedAt }) => publishedAt))),
+    checkedAt: now,
   }
   await saveState(env.DB, key, next)
+  return deliveryIds
 }
 
 function toItem(env: Env, { title, link, pubDate }: RawItem): Item {

@@ -83,8 +83,9 @@ export default {
   },
 
   async scheduled(_controller, env) {
-    // 見つけた記事を同じ回で配信できるよう、先に確認する
-    await checkFeeds(env)
-    await processDeliveries(env)
+    const processed = await processDeliveries(env)
+    const deliveryIds = await checkFeeds(env)
+    // 見つけた記事はすぐに送る。ほかの配信をした回は、外部への要求の上限に収めるため次の回に送る
+    if (processed === 0 && deliveryIds.length > 0) await processDeliveries(env, deliveryIds)
   },
 } satisfies ExportedHandler<Env>

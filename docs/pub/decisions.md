@@ -105,4 +105,4 @@ state と実行は HCP Terraform に置きます。Cloudflare のトークンを
 - GitHub Actions の定期実行は、公開リポジトリでは[60日間活動がないと自動で止まります](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
 - IFTTT の Webhooks は、無料プランで使えるかを公式の記載から確認できませんでした。
 
-対象は設定に書いた自分のブログだけで、任意の RSS を購読する機能にはしません。通知は最大で15分ほど遅れます。`/pub/announce` は、ほかの手段から通知するために残します。
+対象は設定に書いた自分のブログだけで、任意の RSS を購読する機能にはしません。通知は通常15分以内、ほかの配信の再試行と重なると30分ほど遅れます。`/pub/announce` は、ほかの手段から通知するために残します。

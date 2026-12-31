@@ -94,6 +94,25 @@ describe('ブログの RSS の確認', () => {
     assert.deepEqual((await announced()).map(({ title }) => title), ['/new/next'])
   })
 
+  test('長く止めていた間の記事は通知しない', async () => {
+    await cron()
+    await pub.db.prepare(`UPDATE service_state SET value = json_set(value, '$.checkedAt', ?)`).bind(Date.now() - 8 * 86_400_000).run()
+    blog([C, B, A])
+    await cron()
+    assert.deepEqual(await announced(), [])
+    blog([{ path: '/blog/d', day: 4 }, C, B, A])
+    await cron()
+    assert.deepEqual((await announced()).map(({ title }) => title), ['/blog/d'])
+  })
+
+  test('同時に実行しても1回だけ通知する', async () => {
+    await cron()
+    blog([C, B, A])
+    await Promise.all([cron(), cron(), cron()])
+    assert.deepEqual((await announced()).map(({ title }) => title), ['/blog/c'])
+    assert.equal(await pub.count('deliveries'), 2)
+  })
+
   test('変わっていなければ 304 を受け取り、転送はたどらない', async () => {
     const sent: (string | null)[] = []
     network.respond((url, init) => {
