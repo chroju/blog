@@ -12,7 +12,7 @@ mockNetwork()
 const pub = startPub({ pauseDelivery: true })
 
 beforeEach(async () => {
-  await pub.db.batch(['deliveries', 'posts', 'media'].map((table) => pub.db.prepare(`DELETE FROM ${table}`)))
+  await pub.db.batch(['deliveries', 'posts', 'announcements', 'media'].map((table) => pub.db.prepare(`DELETE FROM ${table}`)))
 })
 
 const get = async (path: string, headers: Record<string, string> = {}) => {
@@ -40,10 +40,16 @@ async function insertMedia(width: number, height: number): Promise<string> {
   return id
 }
 
-async function insertDelivery(postId: string, target: string, status: string, remoteUrl: string | null): Promise<void> {
+async function insertAnnouncement(title: string, createdAt: number, url = `https://chroju.dev/blog/${title}`): Promise<string> {
+  const id = newTid()
+  await pub.db.prepare('INSERT INTO announcements (id, url, title, created_at) VALUES (?, ?, ?, ?)').bind(id, url, title, createdAt).run()
+  return id
+}
+
+async function insertDelivery(sourceId: string, target: string, status: string, remoteUrl: string | null, sourceType = 'post'): Promise<void> {
   await pub.db
-    .prepare("INSERT INTO deliveries (id, source_type, source_id, target, status, remote_url, created_at, updated_at) VALUES (?, 'post', ?, ?, ?, ?, 0, 0)")
-    .bind(newTid(), postId, target, status, remoteUrl)
+    .prepare("INSERT INTO deliveries (id, source_type, source_id, target, status, remote_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0)")
+    .bind(newTid(), sourceType, sourceId, target, status, remoteUrl)
     .run()
 }
 
@@ -180,6 +186,55 @@ test('50件ずつ表示し、種別を保って過去の投稿と最新へ移動
   const end = await get(`/pub?before=${/href="\/pub\/(\w{13})"/.exec(entries(last)[0]!)![1]}`)
   assert.equal(end.status, 200)
   assert.match(end.body, /これより前の投稿はありません/)
+})
+
+test('ブログの更新通知を投稿と時刻順に並べ、題から記事へリンクする', async () => {
+  const at = (time: string) => Date.parse(`2026-12-30T${time}:00+09:00`)
+  await insert('note', { content: ['朝のメモ'] }, at('08:00'))
+  const id = await insertAnnouncement('<記事> & 題', at('09:30'), 'https://chroju.hatenablog.jp/entry/1?a=1&b=2')
+  await insertDelivery(id, 'bluesky', 'succeeded', 'https://bsky.app/profile/x/post/1', 'announcement')
+  await insertDelivery(id, 'pleroma', 'failed', 'https://pleroma.example/notice/1', 'announcement')
+  await insert('note', { content: ['昼のメモ'] }, at('12:00'))
+
+  const list = entries((await get('/pub')).body)
+  assert.equal(list.length, 3)
+  assert.match(list[0]!, /昼のメモ/)
+  assert.match(list[2]!, /朝のメモ/)
+  const entry = list[1]!
+  assert.match(entry, /class="pub-mark"[^>]*aria-label="ブログ記事"/)
+  assert.match(entry, /<a class="p-name u-url" href="https:\/\/chroju\.hatenablog\.jp\/entry\/1\?a=1&amp;b=2" rel="noopener">&lt;記事&gt; &amp; 題<\/a>/)
+  assert.match(entry, /<time class="dt-published" datetime="2026-12-30T09:30:00[^"]*">09:30<\/time>/)
+  assert.equal(count(entry, /u-syndication/g), 1)
+  assert.match(entry, /bsky\.app/)
+  // 個別ページはないので、リンクもしない
+  assert.doesNotMatch(entry, new RegExp(id))
+  assert.equal((await get(`/pub/${id}`)).status, 404)
+
+  // 種別で絞った一覧と RSS には載せない
+  for (const path of ['/pub?type=bookmark', '/pub?type=note', '/pub/feed.xml']) assert.doesNotMatch((await get(path)).body, /hatenablog/, path)
+})
+
+test('更新通知が混ざっても、続きのページで抜けや重複がない', async () => {
+  // 同じ時刻のものも含める
+  const at = (i: number) => 1_800_000_000_000 - Math.floor(i / 3) * 1000
+  for (let i = 0; i < 101; i++) await (i % 7 === 0 ? insertAnnouncement(`n${i}`, at(i)) : insert('note', { content: [`n${i}`] }, at(i)))
+  const seen: string[] = []
+  for (let path: string | undefined = '/pub'; path; ) {
+    const { status, body }: { status: number; body: string } = await get(path)
+    assert.equal(status, 200)
+    seen.push(...entries(body).map((entry) => />(n\d+)</.exec(entry)![1]!))
+    path = /href="([^"]+)" rel="next"/.exec(body)?.[1]
+  }
+  assert.equal(seen.length, 101)
+  assert.equal(new Set(seen).size, 101)
+
+  const only = await insertAnnouncement('最古', 1)
+  const end = await get(`/pub?before=${only}`)
+  assert.equal(end.status, 200)
+  assert.match(end.body, /これより前の投稿はありません/)
+  const first = await pub.db.prepare('SELECT id FROM announcements ORDER BY created_at DESC, id DESC LIMIT 1').first<string>('id')
+  const after = entries((await get(`/pub?before=${first}`)).body)
+  assert.equal(after.length, 50)
 })
 
 test('配信が成功した SNS だけを、名前のあるアイコンでリンクする', async () => {

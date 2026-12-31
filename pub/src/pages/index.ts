@@ -1,9 +1,9 @@
 import { html, layout, raw } from '../../../src/templates/html.ts'
-import { getPost, listPosts } from '../db.ts'
+import { getAnnouncement, getPost, listAnnouncements, listPosts } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
-import { type Post, type PostType, citeOf, isPostType, postUrl } from '../types.ts'
-import { MAX_LIST_CONTENT, type Related, authorCard, entryBody, loadRelated, ownMediaId } from './entry.ts'
+import { type Announcement, type Post, type PostType, citeOf, isPostType, postUrl } from '../types.ts'
+import { MAX_LIST_CONTENT, type Related, announcementBody, authorCard, entryBody, loadRelated, ownMediaId } from './entry.ts'
 import { MAX_FEED_CONTENT, renderFeed } from './feed.ts'
 import { DESCRIPTION, SITE_TITLE, feedPath, listPath, listTitle, pageTitle } from './meta.ts'
 import { feedResponse, htmlResponse } from './response.ts'
@@ -34,18 +34,31 @@ export async function handlePublicPage(request: Request, env: Env): Promise<Resp
 }
 
 async function listPage(request: Request, env: Env, type: PostType | undefined, before: string | undefined): Promise<Response> {
-  if (before !== undefined && !(isTid(before) && (await getPost(env.DB, before)))) return errorPage(request, env, 404)
+  if (before !== undefined && !(isTid(before) && ((await getPost(env.DB, before)) ?? (await getAnnouncement(env.DB, before))))) return errorPage(request, env, 404)
   // 1件多く引いて、続きがあるかを調べる
-  const found = await listPosts(env.DB, { ...(type && { type }), ...(before && { before }), limit: PAGE_SIZE + 1, contentLimit: MAX_LIST_CONTENT + LOOKAHEAD })
-  const posts = found.slice(0, PAGE_SIZE)
-  const related = await loadRelated(env, posts)
-  const more = found.length > PAGE_SIZE && posts.at(-1)!.id
+  const range = { ...(before && { before }), limit: PAGE_SIZE + 1 }
+  const [posts, announcements] = await Promise.all([
+    listPosts(env.DB, { ...range, ...(type && { type }), contentLimit: MAX_LIST_CONTENT + LOOKAHEAD }),
+    // 更新通知には種別がないので、絞り込んだ一覧には載せない
+    type ? [] : listAnnouncements(env.DB, range),
+  ])
+  const found: Item[] = [
+    ...posts.map((post) => ({ id: post.id, publishedAt: post.publishedAt, post })),
+    ...announcements.map((announcement) => ({ id: announcement.id, publishedAt: announcement.createdAt, announcement })),
+  ].sort((a, b) => b.publishedAt - a.publishedAt || (a.id < b.id ? 1 : -1))
+  const items = found.slice(0, PAGE_SIZE)
+  const related = await loadRelated(
+    env,
+    items.flatMap((item) => ('post' in item ? item.post : [])),
+    items.flatMap((item) => ('announcement' in item ? item.announcement : []))
+  )
+  const more = found.length > PAGE_SIZE && items.at(-1)!.id
 
   const body = html`<div class="h-feed">
 <h1 class="visually-hidden p-name">${listTitle(type)}</h1>
 ${authorCard()}
 <p class="pub-rss"><a href="${feedPath(type)}">RSS</a></p>
-${posts.length ? days(posts, env, related) : raw(html`<p>${before ? 'これより前の投稿はありません。' : 'まだ投稿がありません。'}</p>`)}
+${items.length ? days(items, env, related) : raw(html`<p>${before ? 'これより前の投稿はありません。' : 'まだ投稿がありません。'}</p>`)}
 </div>
 ${(before || more) && raw(html`<p class="pub-more">${before && raw(html`<a href="${listPath(type)}">← 最新の投稿</a>`)}${more && raw(html`<a href="${listPath(type, more)}" rel="next">過去の投稿 →</a>`)}</p>`)}`
 
@@ -60,11 +73,14 @@ ${type && raw(alternate(env, type))}`,
   return htmlResponse(request, page, 200, { Link: `<${micropub}>; rel="micropub"` })
 }
 
-function days(posts: Post[], env: Env, related: Related) {
-  return [...Map.groupBy(posts, (post) => japanTime(post).date)].map(([date, items]) =>
+/** 一覧の1件。日時の新しい順、同じ日時なら ID の大きい順に並べる */
+type Item = { id: string; publishedAt: number } & ({ post: Post } | { announcement: Announcement })
+
+function days(list: Item[], env: Env, related: Related) {
+  return [...Map.groupBy(list, (item) => japanTime(item).date)].map(([date, items]) =>
     raw(html`<section class="pub-day"><h2>${date}</h2>
 <ul class="pub-list">
-${items.map((post) => raw(html`<li class="pub-entry h-entry">${entryBody(post, env, related)}</li>
+${items.map((item) => raw(html`<li class="pub-entry h-entry">${'post' in item ? entryBody(item.post, env, related) : announcementBody(item.announcement, related)}</li>
 `))}</ul></section>
 `)
   )

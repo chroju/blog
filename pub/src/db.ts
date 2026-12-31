@@ -74,9 +74,16 @@ export async function getPosts(db: D1Database, ids: string[]): Promise<Post[]> {
   return results.map(toPost)
 }
 
+/**
+ * 一覧で、指定した投稿か更新通知より後ろにある条件。一覧は両方を並べるので、目印はどちらの ID でもよい。
+ * ID を2回バインドする。
+ */
+const isBefore = (publishedAt: string) =>
+  `(${publishedAt}, id) < (SELECT published_at, id FROM posts WHERE id = ? UNION ALL SELECT created_at, id FROM announcements WHERE id = ?)`
+
 export interface ListPostsOptions {
   type?: PostType
-  /** この投稿より前（一覧の順序で後ろ）のものを返す。削除済みの投稿も目印に使える */
+  /** この投稿か更新通知より前（一覧の順序で後ろ）のものを返す。削除済みの投稿も目印に使える */
   before?: string
   limit: number
   /** 一覧のように本文を途中までしか使わない場合の、読み込む文字数。長い本文の転送と JSON の解析を省く */
@@ -101,8 +108,8 @@ export async function listPosts(db: D1Database, { type, before, limit, contentLi
     params.push(type)
   }
   if (before) {
-    where.push('(published_at, id) < (SELECT published_at, id FROM posts WHERE id = ?)')
-    params.push(before)
+    where.push(isBefore('published_at'))
+    params.push(before, before)
   }
   const { results } = await db
     .prepare(`SELECT ${columns} FROM posts WHERE ${where.join(' AND ')} ORDER BY published_at DESC, id DESC LIMIT ?`)
@@ -297,6 +304,15 @@ export async function getAnnouncements(db: D1Database, ids: string[]): Promise<A
   const { results } = await db
     .prepare('SELECT * FROM announcements WHERE id IN (SELECT value FROM json_each(?))')
     .bind(JSON.stringify(ids))
+    .all<AnnouncementRow>()
+  return results.map(toAnnouncement)
+}
+
+/** 更新通知を新しい順に返す */
+export async function listAnnouncements(db: D1Database, { before, limit }: { before?: string; limit: number }): Promise<Announcement[]> {
+  const { results } = await db
+    .prepare(`SELECT * FROM announcements ${before ? `WHERE ${isBefore('created_at')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`)
+    .bind(...(before ? [before, before] : []), limit)
     .all<AnnouncementRow>()
   return results.map(toAnnouncement)
 }

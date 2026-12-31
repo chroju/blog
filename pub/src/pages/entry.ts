@@ -3,7 +3,7 @@ import { site } from '../../../src/config.ts'
 import { type MediaRecord, getMedia, listDeliveriesBySource } from '../db.ts'
 import type { Env } from '../env.ts'
 import { isTid } from '../tid.ts'
-import { type Delivery, type Post, type PostType, citeOf, mediaUrl } from '../types.ts'
+import { type Announcement, type Delivery, type Post, type PostType, citeOf, mediaUrl } from '../types.ts'
 import { TYPE_LABELS, japanTime, paragraphs, photosOf, safeUrl, sourceParts, targetHost, titleOf, truncate } from './text.ts'
 
 /** 一覧に表示する本文の上限 */
@@ -29,11 +29,11 @@ const MARKS: Record<PostType | 'blog', string> = {
   watch: 'M3 5h18v14H3zM10 9l5 3-5 3z',
   listen: 'M4 14v-2a8 8 0 0116 0v2M4 14h3v6H4zM17 14h3v6h-3z',
   photo: 'M3 5h18v14H3zM21 16l-5-5-8 8M7.5 9.5h.01',
-  blog: 'M5 3h10l4 4v14H5zM15 3v4h4M9 12h6M9 16h6',
+  blog: 'M4 5h16v11h-9l-5 4v-4H4z',
 }
 
-function mark(post: Post, env: Env): Raw {
-  const [name, label] = isOwnArticle(post, env) ? (['blog', 'ブログ記事'] as const) : ([post.type, TYPE_LABELS[post.type]] as const)
+function mark(name: PostType | 'blog'): Raw {
+  const label = name === 'blog' ? 'ブログ記事' : TYPE_LABELS[name]
   return raw(html`<svg class="pub-mark" viewBox="0 0 24 24" role="img" aria-label="${label}"><path d="${MARKS[name]}"/></svg>`)
 }
 
@@ -55,16 +55,17 @@ export interface Related {
   media: Map<string, MediaRecord>
 }
 
-/** 投稿の件数によらず、配信と画像を1回ずつの問い合わせで引く */
-export async function loadRelated(env: Env, posts: Post[]): Promise<Related> {
+/** 件数によらず、投稿の配信、更新通知の配信、画像を1回ずつの問い合わせで引く */
+export async function loadRelated(env: Env, posts: Post[], announcements: Announcement[] = []): Promise<Related> {
   const mediaIds = posts.flatMap((post) => photosOf(post).flatMap(({ url }) => ownMediaId(env, url) ?? []))
-  const [deliveries, media] = await Promise.all([
+  const [forPosts, forAnnouncements, media] = await Promise.all([
     listDeliveriesBySource(env.DB, 'post', posts.map((post) => post.id)),
+    listDeliveriesBySource(env.DB, 'announcement', announcements.map(({ id }) => id)),
     getMedia(env.DB, mediaIds),
   ])
   return {
     deliveries: Map.groupBy(
-      deliveries.filter((delivery) => delivery.status === 'succeeded' && safeUrl(delivery.remoteUrl ?? undefined)),
+      [...forPosts, ...forAnnouncements].filter((delivery) => delivery.status === 'succeeded' && safeUrl(delivery.remoteUrl ?? undefined)),
       (delivery) => delivery.sourceId
     ),
     media: new Map(media.map((record) => [record.id, record])),
@@ -88,7 +89,7 @@ export function entryBody(post: Post, env: Env, related: Related, single = false
   // 対象のある投稿の本文は、対象へのコメントとして見せる
   const isComment = Boolean(citeOf(post))
   const body = content && raw(html`<div class="pub-text ${isComment && 'pub-comment '}${contentClass}"${isComment && raw(' role="group" aria-label="コメント"')}>${paragraphs(content)}</div>`)
-  return raw(html`${mark(post, env)}${title(post, single)}
+  return raw(html`${mark(isOwnArticle(post, env) ? 'blog' : post.type)}${title(post, single)}
 ${photos(post, env, related, single)}
 ${ownName && raw(html`<p class="pub-text p-name">${ownName}</p>`)}
 ${body}
@@ -96,15 +97,24 @@ ${truncated && raw(html`<p class="pub-meta"><a href="/pub/${post.id}">続きを�
 <p class="pub-meta"><span>${source(post)}</span><span class="pub-side">${(related.deliveries.get(post.id) ?? []).map(syndication)}<a class="u-url" href="/pub/${post.id}"><time class="dt-published" datetime="${iso}">${single ? `${date} ${time}` : time}</time></a></span></p>`)
 }
 
+/** 一覧の更新通知1件分の中身。個別ページはなく、題から記事へ直接リンクする */
+export function announcementBody({ id, url, title, createdAt }: Announcement, related: Related): Raw {
+  const { iso, time } = japanTime({ publishedAt: createdAt })
+  const { hostname } = new URL(url)
+  return raw(html`${mark('blog')}<p class="pub-title"><a class="p-name u-url" href="${url}" rel="noopener">${title}</a></p>
+<p class="pub-meta"><span>${favicon(hostname)}${hostname}</span><span class="pub-side">${(related.deliveries.get(id) ?? []).map(syndication)}<time class="dt-published" datetime="${iso}">${time}</time></span></p>`)
+}
+
+// 取得と形式の変換を Pub で行わずに済むよう、Google の取得サービスを使う。見つからないサイトには既定の画像が返る
+function favicon(host: string): Raw {
+  return raw(html`<img class="pub-favicon" src="https://www.google.com/s2/favicons?sz=32&amp;domain=${encodeURIComponent(host)}" alt="" width="16" height="16" loading="lazy" referrerpolicy="no-referrer">`)
+}
+
 /** 動詞と出典。出典がページなら、そのサイトのファビコンを付ける */
 function source(post: Post): Raw {
   const { verb, from } = sourceParts(post)
   const host = targetHost(post)
-  // 取得と形式の変換を Pub で行わずに済むよう、Google の取得サービスを使う。見つからないサイトには既定の画像が返る
-  const icon =
-    host &&
-    raw(html`<img class="pub-favicon" src="https://www.google.com/s2/favicons?sz=32&amp;domain=${encodeURIComponent(host)}" alt="" width="16" height="16" loading="lazy" referrerpolicy="no-referrer">`)
-  return raw(html`${verb}${verb && from && ' · '}${icon}${from}`)
+  return raw(html`${verb}${verb && from && ' · '}${host && favicon(host)}${from}`)
 }
 
 function title(post: Post, single: boolean): Raw | undefined {
