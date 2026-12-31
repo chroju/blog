@@ -14,7 +14,7 @@ Cloudflare と SNS の事実は 2026-12-30 時点の公式資料によります�
 | Secrets の登録 | トークンと SNS の認証情報を扱う |
 | Bluesky の app password、Pleroma のトークンの発行 | SNS アカウントでの操作 |
 | Cloudflare の API トークンの権限の変更、GitHub の Secrets の登録 | デプロイの権限を決める |
-| 最初のデプロイの実行、デプロイ後の確認、route の設定 | 本番の公開範囲が変わる |
+| 最初のデプロイの実行、デプロイ後の確認 | 本番の公開範囲が変わる |
 
 `pub/wrangler.jsonc` の変更、マイグレーションの追加、ローカルでの検証は、所有者でなくても行えます。
 
@@ -112,11 +112,11 @@ curl -sSI https://chroju.dev/pub | grep -i '^link:.*micropub'
 - Fail closed: エラー 1027 を返します。
 - Fail open: Worker がないものとして扱います。
 
-Fail closed にします。投稿に失敗したことがクライアントに分かり、API への要求がブログ側に流れません。ダッシュボードの Workers & Pages → `chroju-dev-pub` → Settings → Domains & Routes で route を開いて確認します。既定値、設定欄の正確な位置、再デプロイ後も設定が残るかは未確認です。
+Pub には Fail closed が合っています。投稿に失敗したことがクライアントに分かり、API への要求がブログ側に流れません。設定の作業は不要です。[Wrangler はデプロイのたびに route を設定ファイルの内容で置き換え、動作は Fail closed に戻ると報告されています](https://github.com/cloudflare/workers-sdk/issues/17151)。Wrangler の設定ファイルでは、この動作を指定できません。
 
 どちらの設定でも、Pub が無料枠を使い切ると、このアカウントのほかの Worker にも影響します。ブログの静的アセットへのリクエストは[無料・無制限](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/)です。
 
-**HTTPS。** トークンを平文で送らないよう、[SSL/TLS → Edge Certificates の Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/) を有効にします。zone 全体の設定なので、ブログにも適用されます。
+**HTTPS。** トークンを平文で送らないよう、[SSL/TLS → Edge Certificates の Always Use HTTPS](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/always-use-https/) を有効にします。zone 全体の設定なので、ブログにも適用されます。`chroju.dev` では 2026-12-31 に有効であることを確認しました。
 
 ```sh
 curl -sSI http://chroju.dev/pub | grep -iE '^(HTTP|location)'
