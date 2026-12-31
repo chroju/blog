@@ -34,8 +34,9 @@ export function violation(rkey: string, record: any): string | undefined {
   }
   const { embed } = record
   if (embed?.$type === 'app.bsky.embed.external') {
-    const { uri, title, description } = embed.external
-    return isUri(uri) && typeof title === 'string' && typeof description === 'string' ? undefined : 'external'
+    const { uri, title, description, thumb } = embed.external
+    const validThumb = thumb === undefined || (thumb.$type === 'blob' && thumb.mimeType.startsWith('image/') && thumb.size <= 1_000_000)
+    return isUri(uri) && typeof title === 'string' && typeof description === 'string' && validThumb ? undefined : 'external'
   }
   if (embed?.$type === 'app.bsky.embed.images') {
     const valid = ({ image, alt, aspectRatio }: any) =>
@@ -52,6 +53,10 @@ export class FakeSns {
   /** rkey ごとの record */
   records = new Map<string, any>()
   statuses: any[] = []
+  /** SNS 以外のページと画像 */
+  pages = new Map<string, () => Response>()
+  /** pages に要求した URL */
+  fetched: string[] = []
   instance: unknown = { max_toot_chars: 5000, max_media_attachments: 4 }
   private access = ''
   private refresh = ''
@@ -66,7 +71,10 @@ export class FakeSns {
 
   async handle(url: string, init: OutboundInit): Promise<Response> {
     const { hostname, pathname } = new URL(url)
-    if (!['bsky.social', 'pds.example', 'pleroma.example'].includes(hostname)) return new Response('', { status: 404 })
+    if (!['bsky.social', 'pds.example', 'pleroma.example'].includes(hostname)) {
+      this.fetched.push(url)
+      return this.pages.get(url)?.() ?? new Response('', { status: 404 })
+    }
     const last = pathname.split('/').at(-1)!
     const body = await init.body()
     const isJson = init.headers.get('Content-Type') === 'application/json'

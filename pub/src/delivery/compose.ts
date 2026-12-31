@@ -116,8 +116,12 @@ export function cardOf(item: SyndicationItem): Card | undefined {
   return {
     uri: link,
     title: title || displayUrl(link),
-    description: cut(summary, { graphemes: MAX_DESCRIPTION, bytes: Infinity }),
+    description: cutDescription(summary),
   }
+}
+
+export function cutDescription(text: string): string {
+  return cut(text, { graphemes: MAX_DESCRIPTION, bytes: Infinity })
 }
 
 /** 空行で区切ってつなぐ */
