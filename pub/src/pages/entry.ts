@@ -37,12 +37,12 @@ function mark(post: Post, env: Env): Raw {
   return raw(html`<svg class="pub-mark" viewBox="0 0 24 24" role="img" aria-label="${label}"><path d="${MARKS[name]}"/></svg>`)
 }
 
-/** 自分のブログの記事を知らせる投稿か。Pub のページ自体は含めない */
+/** 自分のブログの記事を知らせる投稿か。Pub と同じホストでは /blog/ 以下だけを記事とみなす */
 function isOwnArticle(post: Post, env: Env): boolean {
   const target = post.type === 'bookmark' && safeUrl(citeOf(post)?.properties.url?.[0])
   if (!target) return false
   const { host, pathname } = new URL(target)
-  return (env.ANNOUNCE_HOSTS as readonly string[]).includes(host) && !(host === new URL(env.BASE_URL).host && /^\/pub(?:\/|$)/.test(pathname))
+  return (env.ANNOUNCE_HOSTS as readonly string[]).includes(host) && (host !== new URL(env.BASE_URL).host || pathname.startsWith('/blog/'))
 }
 
 function icon(path: string): Raw {

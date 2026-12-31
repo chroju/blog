@@ -120,6 +120,7 @@ test('自分のブログの記事のブックマークには、専用のアイ�
   assert.equal(await icon('https://chroju.dev/blog/entry'), 'ブログ記事')
   assert.equal(await icon('https://chroju.hatenablog.jp/entry/1'), 'ブログ記事')
   assert.equal(await icon('https://chroju.dev/pub/3222222222222'), 'ブックマーク')
+  assert.equal(await icon('https://chroju.dev/bio'), 'ブックマーク')
   assert.equal(await icon('https://chroju.dev.example.com/blog/entry'), 'ブックマーク')
   assert.equal(await icon('https://chroju.dev/blog/entry2', 'read'), '読む')
 })
