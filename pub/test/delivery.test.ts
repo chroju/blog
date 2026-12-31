@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { deflateSync, crc32 } from 'node:zlib'
 import { randomBytes } from 'node:crypto'
+import { BlueskyClient } from '../src/delivery/bluesky-session.ts'
 import { bluesky as adapter } from '../src/delivery/bluesky.ts'
 import { processDeliveries } from '../src/delivery/index.ts'
 import { claimDelivery, recordCanceled, recordFailure, savePayload, sweepDue } from '../src/delivery/store.ts'
@@ -385,6 +386,21 @@ describe('Bluesky', () => {
       assert.deepEqual(sns.fetched, [link, image])
     })
 
+    test('本文に URL を書いただけの投稿では、タイトルもリンク先から補う', async () => {
+      sns.pages.set(link, html(`<title>記事の題</title><meta name="description" content="説明"><meta property="og:image" content="${image}">`)).set(image, png(8))
+      const url = await publish({ content: [`これ見て ${link}`] }, ['bluesky'])
+      const { thumb, ...card } = await cardOf(url)
+      assert.deepEqual([card, thumb.mimeType], [{ uri: link, title: '記事の題', description: '説明' }, 'image/webp'])
+      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).text, `これ見て ${link}`)
+    })
+
+    test('写真があれば、本文に URL があっても写真を付ける', async () => {
+      sns.pages.set(link, ogp())
+      const url = await publish({ content: [`散歩 ${link}`], photo: [await upload(8)] }, ['bluesky'])
+      assert.equal(sns.records.get((await rows(url)).bluesky!.remote_key).embed.$type, 'app.bsky.embed.images')
+      assert.deepEqual(sns.fetched, [])
+    })
+
     test('更新通知では、指定された概要を優先する', async () => {
       const url = 'https://chroju.dev/blog/ogp'
       sns.pages.set(url, ogp()).set(image, png(8))
@@ -462,6 +478,16 @@ describe('Bluesky', () => {
       }
       assert.ok(performance.now() - started < 5_000)
       assert.deepEqual(sns.records.get('3222222222222').embed, { $type: 'app.bsky.embed.external', external })
+    })
+
+    test('同時に期限切れになっても、セッションの更新は1回にする', async () => {
+      const client = new BlueskyClient(context(1).env, AbortSignal.timeout(20_000))
+      await client.did()
+      sns.expireAccess()
+      const upload = () => client.call('com.atproto.repo.uploadBlob', { method: 'POST', headers: { 'Content-Type': 'image/webp' }, body: 'x' })
+      const replies = await Promise.all([upload(), upload(), upload()])
+      assert.deepEqual(replies.map(({ status }) => status), [200, 200, 200])
+      assert.deepEqual([sns.count('refreshSession'), sns.count('createSession')], [1, 1])
     })
 
     test('以前の形で保存した送信内容も、そのまま送る', async () => {

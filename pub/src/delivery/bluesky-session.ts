@@ -23,6 +23,7 @@ export class BlueskyClient {
   private readonly signal: AbortSignal
   private readonly service: string
   private session: Session | undefined
+  private renewing: Promise<Session> | undefined
 
   constructor(env: Env, signal: AbortSignal) {
     this.env = env
@@ -59,9 +60,16 @@ export class BlueskyClient {
     return session?.service === this.service && session.identifier === this.env.BLUESKY_IDENTIFIER ? session : undefined
   }
 
-  private async renew(session: Session): Promise<Session> {
-    this.session = (await this.refresh(session)) ?? (await this.login())
-    return this.session
+  /** 打ち切ったサムネイルの送信と投稿が重なっても、更新は1回にする。別々に更新すると、互いのトークンを無効にし得る */
+  private async renew(expired: Session): Promise<Session> {
+    if (this.session && this.session !== expired) return this.session
+    this.renewing ??= (async () => (await this.refresh(expired)) ?? (await this.login()))()
+    try {
+      this.session = await this.renewing
+      return this.session
+    } finally {
+      this.renewing = undefined
+    }
   }
 
   private async refresh(session: Session): Promise<Session | undefined> {
